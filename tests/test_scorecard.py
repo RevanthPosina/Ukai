@@ -58,7 +58,7 @@ def test_scorecard_is_logged(engine):
 
 def test_budget_used_pct(engine):
     s = engine.session("a1", budget=Budget(max_scan_rows=200_000))
-    r = engine.run(s, "SELECT count(*) AS n FROM trips")
+    r = engine.run(s, "SELECT sum(fare) AS f FROM trips")  # count(*) is answered from metadata
     assert r.scorecard["budget_used_pct"] == pytest.approx(100.0 * r.actual_scan_rows / 200_000)
 
 
@@ -83,7 +83,7 @@ def test_limit_caps_estimate_for_streaming_plans(engine):
 
 def test_limit_does_not_cap_blocking_plans(engine):
     s = engine.session("a1")
-    agg = engine.run(s, "SELECT count(*) AS n FROM big LIMIT 5")
+    agg = engine.run(s, "SELECT sum(x) AS n FROM big LIMIT 5")
     assert agg.est_scan_rows >= 500_000  # aggregate below the limit reads everything
     srt = engine.run(s, "SELECT x FROM big ORDER BY x LIMIT 5")
     assert srt.est_scan_rows >= 500_000  # top-n still reads every row
@@ -98,11 +98,13 @@ def test_estimate_api_uses_same_estimate(engine):
 
 
 def test_full_scan_large_table(engine):
-    assert "full_scan_large_table" in warnings(engine, "SELECT sum(x) AS s FROM big")
-    assert "full_scan_large_table" not in warnings(
-        engine, "SELECT sum(x) AS s FROM big WHERE x < 10"
-    )
-    assert "full_scan_large_table" not in warnings(engine, "SELECT sum(fare) AS f FROM trips")
+    # raw rows from a large table with no filter or limit
+    assert "full_scan_large_table" in warnings(engine, "SELECT x FROM big")
+    # whole-table aggregates are legitimate, as are filtered or limited reads
+    assert "full_scan_large_table" not in warnings(engine, "SELECT sum(x) AS s FROM big")
+    assert "full_scan_large_table" not in warnings(engine, "SELECT x FROM big WHERE x < 10")
+    assert "full_scan_large_table" not in warnings(engine, "SELECT * FROM big LIMIT 10")
+    assert "full_scan_large_table" not in warnings(engine, "SELECT id FROM trips")
 
 
 def test_cross_join(engine):

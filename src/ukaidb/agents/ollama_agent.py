@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ukaidb.agents.base import AgentRun
-from ukaidb.agents.claude_agent import SYSTEM_PROMPT
+from ukaidb.agents.claude_agent import SYSTEM_PROMPT, system_prompt  # noqa: F401
 from ukaidb.agents.tools import TOOLS, ToolBox, render_tool_result
 
 DEFAULT_HOST = "http://localhost:11434"
@@ -105,7 +105,9 @@ class OllamaAgent:
         num_ctx: int = 8192,
         timeout_s: float = 300,
         transport: Transport | None = None,
+        system_extra: str | None = None,
     ) -> None:
+        self.system_extra = system_extra
         self.model = model or default_model()
         self.host = normalize_host(host or default_host())
         self.max_turns = max_turns
@@ -118,7 +120,7 @@ class OllamaAgent:
         toolbox.task_id = task_id
         run = AgentRun(None, False, 0, 0, 0, "max_turns", 0, model=f"ollama:{self.model}")
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt(self.system_extra)},
             {"role": "user", "content": task_question},
         ]
         q0 = toolbox.queries

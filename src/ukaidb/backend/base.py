@@ -9,6 +9,13 @@ Contract rules (enforced by tests/test_backend_contract.py):
   * snapshot_id(table, pool_id) is globally unique per data version: it changes on every
     write to the table (or to the pool's delta), and a fresh database never reuses an id
     from another database. Ids are persisted with the database file.
+  * Plan.operators lists every physical operator name in the plan (upper case, pre-order),
+    e.g. ("PROJECTION", "SEQ_SCAN", "CROSS_PRODUCT"), so engine lint stays backend-agnostic.
+    Plan.est_rows is LIMIT-aware: when only streaming operators sit between a LIMIT and a
+    scan, that scan's estimate is capped at the limit (plus offset); blocking operators
+    (aggregate, sort/top-n, join, distinct, window, set operations) stop the cap.
+  * table_rows(table, pool_id) is the current row count of a table as seen from a pool; it
+    is cheap (metadata) and does not go through execute().
   * execute() runs read statements for agents. Writes go through the admin/pool methods,
     which bump snapshot ids.
 """
@@ -33,6 +40,7 @@ class Plan:
     est_rows: int  # sum of scan_nodes est_rows
     est_bytes: int | None = None  # Phase 4: from Parquet row-group metadata
     output_columns: tuple[str, ...] = ()
+    operators: tuple[str, ...] = ()  # physical operator names, upper case, pre-order
 
 
 @dataclass
@@ -62,6 +70,7 @@ class Backend(Protocol):
     def explain(self, sql: str, pool_id: str | None = None, params: list | None = None) -> Plan: ...
     def interrupt(self, session_id: str) -> None: ...  # no-op if idle or unknown
     def snapshot_id(self, table: str, pool_id: str | None = None) -> str: ...
+    def table_rows(self, table: str, pool_id: str | None = None) -> int: ...  # KeyError if unknown
     def tables(self) -> list[str]: ...  # base tables visible to agents
 
     # admin writes (bump snapshot ids)

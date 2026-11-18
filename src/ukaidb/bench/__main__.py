@@ -24,7 +24,11 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("run", help="run a benchmark")
     p.add_argument("--agent", choices=["scripted", "claude", "ollama"], required=True)
-    p.add_argument("--condition", default="A", help="A, B or A,B (A = no cache, B = cache)")
+    p.add_argument(
+        "--condition",
+        default="A",
+        help="A, B, S or a comma list (A = no cache, B = cache, S = cache + scorecard)",
+    )
     p.add_argument("--seeds", type=int, default=3)
     p.add_argument("--split", choices=["dev", "heldout", "open", "all"], default="dev")
     p.add_argument("--workers", type=int, default=4)
@@ -79,8 +83,8 @@ def _anthropic_credentials() -> bool:
 
 def _conditions(s: str) -> list[str]:
     conds = [c.strip().upper() for c in s.split(",") if c.strip()]
-    if not conds or any(c not in ("A", "B") for c in conds):
-        raise SystemExit(f"conditions must be A, B or A,B (got {s!r})")
+    if not conds or any(c not in harness.CONDITIONS for c in conds):
+        raise SystemExit(f"conditions must be a comma list of A, B, S (got {s!r})")
     return conds
 
 

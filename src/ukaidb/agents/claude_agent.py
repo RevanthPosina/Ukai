@@ -32,6 +32,17 @@ SYSTEM_PROMPT = (
 )
 
 
+# Appended (after a newline) to SYSTEM_PROMPT in condition S only; A and B use SYSTEM_PROMPT as is.
+SCORECARD_PROMPT_LINE = (
+    "Correctness matters most; among correct approaches prefer cheaper ones. "
+    "Each run_query result includes a scorecard; heed its warnings."
+)
+
+
+def system_prompt(system_extra: str | None = None) -> str:
+    return SYSTEM_PROMPT if not system_extra else f"{SYSTEM_PROMPT}\n{system_extra}"
+
+
 def default_model() -> str:
     return os.environ.get("UKAI_AGENT_MODEL", "claude-haiku-5-5")
 
@@ -86,8 +97,10 @@ class ClaudeAgent:
         max_turns: int = 15,
         max_tokens: int = 4096,
         meter: SpendMeter | None = None,
+        system_extra: str | None = None,
     ) -> None:
         self.client = client
+        self.system_extra = system_extra
         self.model = model or default_model()
         self.max_turns = max_turns
         self.max_tokens = max_tokens
@@ -106,7 +119,7 @@ class ClaudeAgent:
                 resp = self.client.messages.create(
                     model=self.model,
                     max_tokens=self.max_tokens,
-                    system=SYSTEM_PROMPT,
+                    system=system_prompt(self.system_extra),
                     tools=TOOLS,
                     tool_choice={"type": "auto"},
                     messages=messages,

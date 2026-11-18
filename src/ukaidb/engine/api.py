@@ -38,6 +38,7 @@ from ukaidb.engine.estimator import estimate as plan_estimate
 from ukaidb.engine.fingerprint import fingerprint
 from ukaidb.engine.log import QueryLog
 from ukaidb.engine.safety import check_safe
+from ukaidb.engine.scorecard import TableRowCounts, build_scorecard
 from ukaidb.engine.session import AgentQuota, Budget, Role, Session
 from ukaidb.engine.types import Fingerprint, Provenance, QueryResult
 
@@ -68,6 +69,7 @@ class _Call:
     query_id: str
     t0: float
     row: dict[str, Any]
+    plan: Plan | None = None  # set when this call explained its query
 
 
 @dataclass
@@ -129,6 +131,8 @@ class AgentEngine:
         self._kill_flags: dict[str, bool] = {}
         self._idem: dict[str, dict[str, Any]] = {}
         self._counts = {"executions": 0, "cache_hits": 0, "deduped": 0}
+        self._seen_fp: dict[str, set[str]] = {}  # session_id -> fp_exact already run (lint)
+        self._row_counts = TableRowCounts(backend)
         lock_down = getattr(backend, "lock_down", None)
         if callable(lock_down):
             lock_down()
@@ -162,6 +166,7 @@ class AgentEngine:
             self._sessions.pop(session.session_id, None)
             self._session_locks.pop(session.session_id, None)
             self._kill_flags.pop(session.session_id, None)
+            self._seen_fp.pop(session.session_id, None)
 
     def set_quota(self, agent_id: str, quota: AgentQuota) -> None:
         self.budgets.set_quota(agent_id, quota)
@@ -215,6 +220,8 @@ class AgentEngine:
             self._log_error(c, err)
             raise err from e
         c.row["duration_ms"] = res.duration_ms
+        res.scorecard = self._scorecard(c, res)
+        c.row["scorecard"] = json.dumps(res.scorecard) if res.scorecard is not None else None
         self.log.append(c.row)
         return res
 
@@ -244,6 +251,35 @@ class AgentEngine:
         self.backend.interrupt(session.session_id)
 
     # ---- pipeline internals ----
+
+    def _scorecard(self, c: _Call, res: QueryResult) -> dict[str, Any] | None:
+        """Scorecard for a successful call; computed after the outcome is known. Never raises:
+        a failure here must not turn a good result into an error."""
+        try:
+            s, prov = c.session, res.provenance
+            with self._mu:
+                seen = self._seen_fp.setdefault(s.session_id, set())
+                repeated = prov.fp_exact in seen and res.replay_of is None
+                seen.add(prov.fp_exact)
+            plan = c.plan
+            if plan is None:  # reused result: explain so lint and the estimate still apply
+                try:
+                    plan = plan_estimate(self.backend, c.sql, s.pool_id, c.params)
+                except UkaiError:
+                    plan = None
+            served = {"executed": "fresh", "cache_hit": "cache", "deduped": "dedup"}[res.outcome]
+            return build_scorecard(
+                sql=c.sql,
+                served_from=served,
+                actual_scan_rows=res.actual_scan_rows,
+                plan=plan,
+                result_rows=res.table.num_rows,
+                max_scan_rows=s.budget.max_scan_rows,
+                table_rows=self._row_counts.counts(prov.snapshot_ids, s.pool_id),
+                repeated=repeated,
+            )
+        except Exception:
+            return None
 
     def _check_pool(self, session: Session) -> None:
         if session.pool_id is not None and session.pool_id not in self.backend.pools():
@@ -465,6 +501,7 @@ class AgentEngine:
     ) -> _Executed:
         s, row = c.session, c.row
         plan = plan_estimate(self.backend, c.sql, s.pool_id, c.params)
+        c.plan = plan
         row["est_scan_rows"], row["est_bytes"] = plan.est_rows, plan.est_bytes
         self.budgets.admit(s, plan.est_rows)
         try:

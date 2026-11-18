@@ -68,15 +68,48 @@ def _estimate(extra: dict[str, Any]) -> int:
     return int(m.group()) if m else 0
 
 
-def _walk_plan(node: dict[str, Any], out: list[ScanNode]) -> None:
+# Operators that stream rows through without needing the whole input: a LIMIT above only
+# these can stop the scan early. Everything else (aggregate, sort, join, distinct, window,
+# union...) is treated as blocking and stops the cap.
+_STREAMING = ("PROJECTION", "FILTER")
+
+
+def _is_streaming(name: str) -> bool:
+    return name in _STREAMING or "SCAN" in name
+
+
+def _limit_of(extra: Any) -> int | None:
+    """Rows a LIMIT node can ask for (limit + offset), or None if not a plain row count."""
+    if not isinstance(extra, dict):
+        return None
+    try:
+        n = int(str(extra["Limit"]).strip())
+        off = int(str(extra.get("Offset", 0)).strip())
+    except (KeyError, ValueError):
+        return None
+    return n + off if n >= 0 and off >= 0 else None
+
+
+def _walk_plan(
+    node: dict[str, Any], out: list[ScanNode], ops: list[str], cap: int | None = None
+) -> None:
+    name = str(node.get("name", "")).upper()
     extra = node.get("extra_info")
-    if "SCAN" in str(node.get("name", "")).upper() and isinstance(extra, dict) and "Table" in extra:
+    ops.append(name)
+    if name in ("LIMIT", "STREAMING_LIMIT"):
+        lim = _limit_of(extra)
+        if lim is not None:
+            cap = lim if cap is None else min(cap, lim)
+    elif not _is_streaming(name):
+        cap = None  # blocking operator: everything below must be read in full
+    if "SCAN" in name and isinstance(extra, dict) and "Table" in extra:
         table = str(extra["Table"]).split(".")[-1].strip('"').lower()
         if table.startswith(_DELTA_PREFIX):
             table = table[len(_DELTA_PREFIX) :]  # pool delta scans report as the base table
-        out.append(ScanNode(table=table, est_rows=_estimate(extra)))
+        est = _estimate(extra)
+        out.append(ScanNode(table=table, est_rows=est if cap is None else min(est, cap)))
     for child in node.get("children", []) or []:
-        _walk_plan(child, out)
+        _walk_plan(child, out, ops, cap)
 
 
 class DuckDBBackend:
@@ -162,12 +195,14 @@ class DuckDBBackend:
         finally:
             cur.close()
         nodes: list[ScanNode] = []
+        ops: list[str] = []
         for root in plan:
-            _walk_plan(root, nodes)
+            _walk_plan(root, nodes, ops)
         return Plan(
             scan_nodes=tuple(nodes),
             est_rows=sum(n.est_rows for n in nodes),
             output_columns=tuple(str(c[0]) for c in cols),
+            operators=tuple(ops),
         )
 
     def interrupt(self, session_id: str) -> None:
@@ -218,6 +253,24 @@ class DuckDBBackend:
             if delta is None:
                 raise KeyError(f"{table} (pool {pool_id})")
             return f"{t}@{base}+{pool_id}@{delta}"
+
+    def table_rows(self, table: str, pool_id: str | None = None) -> int:
+        """Row count of a table as seen from the pool (base + pool delta). KeyError if unknown."""
+        t = table.lower()
+        if pool_id is not None:
+            _check_pool(pool_id)
+        with self._admin:
+            if t not in self._tables_locked():
+                raise KeyError(table)
+            cur = self._con.cursor()
+        try:
+            if pool_id is not None:
+                cur.execute(f"SET search_path = '{_pool_schema(pool_id)},main'")
+            return int(cur.execute(f"SELECT count(*) FROM {_q(t)}").fetchall()[0][0])
+        except duckdb.Error as e:
+            raise BackendSQLError(str(e)) from e
+        finally:
+            cur.close()
 
     # ---- admin writes ----
 

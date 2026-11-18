@@ -12,6 +12,7 @@ import functools
 import hashlib
 import json
 import threading
+from dataclasses import dataclass
 from typing import Any
 
 import duckdb
@@ -327,4 +328,30 @@ def fingerprint(sql: str, params: list | None = None) -> Fingerprint:
         tables=_tables(pre),
         cacheable=_cacheable(pre),
         canonical=canon,
+    )
+
+
+@dataclass(frozen=True)
+class QueryFeatures:
+    """Syntactic facts for lint, read from the same json_serialize_sql AST."""
+
+    has_where: bool  # some SELECT in the statement has a WHERE clause
+    select_star: bool  # some SELECT lists `*` or `t.*`
+    has_limit: bool  # the outermost query has a LIMIT
+
+
+def query_features(sql: str) -> QueryFeatures:
+    stmt = parse(sql)[0]
+    nodes = list(_walk(stmt))
+    top = stmt.get("node") if isinstance(stmt, dict) else None
+    mods = (top or {}).get("modifiers") or []
+    return QueryFeatures(
+        has_where=any(n.get("where_clause") for n in nodes),
+        select_star=any(
+            n.get("class") == "STAR" and not n.get("columns")
+            for item in nodes
+            for n in (item.get("select_list") or [])
+            if isinstance(n, dict)
+        ),
+        has_limit=any(isinstance(m, dict) and m.get("type") == "LIMIT_MODIFIER" for m in mods),
     )

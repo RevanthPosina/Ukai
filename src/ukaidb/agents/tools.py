@@ -102,11 +102,13 @@ class ToolBox:
         session: Session,
         row_cap: int = 50,
         task_id: str | None = None,
+        scorecard: bool = False,
     ) -> None:
         self.engine = engine
         self.session = session
         self.row_cap = row_cap
         self.task_id = task_id
+        self.scorecard = scorecard  # condition S: show the engine scorecard to the agent
         self.queries = 0
         self._schema: dict[str, Any] | None = None
         self._mu = threading.Lock()
@@ -122,14 +124,22 @@ class ToolBox:
         head = t.slice(0, self.row_cap)
         cols = [c.to_pylist() for c in head.columns]
         rows = [[json_safe(c[i]) for c in cols] for i in range(head.num_rows)]
-        return {
+        truncated = t.num_rows > self.row_cap
+        out: dict[str, Any] = {
             "status": "ok",
             "columns": list(t.column_names),
             "rows": rows,
             "row_count": t.num_rows,
-            "truncated": t.num_rows > self.row_cap,
+            "truncated": truncated,
             "outcome": res.outcome,
         }
+        if self.scorecard and res.scorecard is not None:
+            card = {**res.scorecard, "warnings": list(res.scorecard["warnings"])}  # a copy
+            card["truncated"] = truncated
+            if truncated:
+                card["warnings"].append("truncated_result")
+            out["scorecard"] = card
+        return out
 
     def schema(self) -> dict[str, Any]:
         """Tables, column types and row counts. Metadata reads go straight to the backend

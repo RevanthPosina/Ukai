@@ -1,5 +1,6 @@
-"""Benchmark harness: run agents against AgentEngine under conditions A (no cache) and B
-(cache + single-flight), then report metrics from the query logs.
+"""Benchmark harness: run agents against AgentEngine under conditions A (no cache), B
+(cache + single-flight) and S (B + scorecard shown to the agent + one extra system-prompt
+line), then report metrics from the query logs.
 
 Layout: <out>/<run_id>/meta.json and <out>/<run_id>/<cond>/seed<k>/{query_log.jsonl,
 results/, records.jsonl, seed.json}. Everything the report needs is read back from disk.
@@ -20,7 +21,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from ukaidb.agents.claude_agent import PRICES, SpendMeter, cost_usd
+from ukaidb.agents.claude_agent import (
+    PRICES,
+    SCORECARD_PROMPT_LINE,
+    SpendMeter,
+    cost_usd,
+    system_prompt,
+)
 from ukaidb.agents.tools import ToolBox
 from ukaidb.engine.api import AgentEngine
 from ukaidb.engine.session import Budget
@@ -35,6 +42,20 @@ EST_IN_PER_TURN = 600
 EST_OUT_PER_TURN = 300
 
 REAL_AGENTS = ("claude", "ollama")
+
+
+@dataclass(frozen=True)
+class ConditionSpec:
+    cache: bool
+    scorecard: bool  # ToolBox shows the engine scorecard to the agent
+    system_extra: str | None  # appended to the system prompt; None keeps it byte-identical
+
+
+CONDITIONS: dict[str, ConditionSpec] = {
+    "A": ConditionSpec(cache=False, scorecard=False, system_extra=None),
+    "B": ConditionSpec(cache=True, scorecard=False, system_extra=None),
+    "S": ConditionSpec(cache=True, scorecard=True, system_extra=SCORECARD_PROMPT_LINE),
+}
 
 EngineFactory = Callable[[Path, bool], AgentEngine]  # (state_dir, cache_enabled)
 CheckFn = Callable[[dict, Any], Any]  # -> object with .correct, .reason
@@ -138,6 +159,8 @@ def run_seed(
     row_cap: int = 50,
     max_wall_ms: int | None = None,
     attempts: int = 1,
+    scorecard: bool = False,
+    system_extra: str | None = None,
 ) -> list[TaskRecord]:
     """Run all tasks for one seed on one shared engine with `workers` threads. Each task runs
     `attempts` times concurrently (parallel attempts on the same task share the engine)."""
@@ -171,8 +194,13 @@ def run_seed(
             t0 = time.perf_counter()
             session = engine.session(agent_id, budget=Budget(max_wall_ms=max_wall_ms))
             try:
-                tb = ToolBox(engine, session, row_cap=row_cap, task_id=task["id"])
-                r = _call_solve(agent_factory(), task, tb)
+                tb = ToolBox(
+                    engine, session, row_cap=row_cap, task_id=task["id"], scorecard=scorecard
+                )
+                agent = agent_factory()
+                if system_extra and hasattr(agent, "system_extra"):
+                    agent.system_extra = system_extra  # real agents; scripted has no prompt
+                r = _call_solve(agent, task, tb)
                 rec = TaskRecord(
                     task["id"],
                     seed,
@@ -244,6 +272,9 @@ def run_benchmark(
     attempts: int = 1,
 ) -> Path:
     conditions = list(conditions)
+    unknown = [c for c in conditions if c not in CONDITIONS]
+    if unknown:
+        raise ValueError(f"unknown conditions {unknown}; known: {sorted(CONDITIONS)}")
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     run_dir = Path(out_dir) / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -258,6 +289,8 @@ def run_benchmark(
         "workers": workers,
         "task_ids": [t["id"] for t in tasks],
         "max_wall_ms": max_wall_ms,
+        "prompts": {c: system_prompt(CONDITIONS[c].system_extra) for c in conditions},
+        "scorecard_shown": {c: CONDITIONS[c].scorecard for c in conditions},
         "created": time.time(),
         **(extra_meta or {}),
     }
@@ -266,7 +299,8 @@ def run_benchmark(
         for k in range(seeds):
             seed_dir = run_dir / cond / f"seed{k}"
             seed_dir.mkdir(parents=True, exist_ok=True)
-            engine = engine_factory(seed_dir, cond == "B")
+            spec = CONDITIONS[cond]
+            engine = engine_factory(seed_dir, spec.cache)
             try:
                 run_seed(
                     tasks,
@@ -280,6 +314,8 @@ def run_benchmark(
                     row_cap=row_cap,
                     max_wall_ms=max_wall_ms,
                     attempts=attempts,
+                    scorecard=spec.scorecard,
+                    system_extra=spec.system_extra,
                 )
             finally:
                 engine.close()
@@ -321,6 +357,30 @@ def _dup_pct(rows: list[dict], key: str) -> float | None:
             dup += 1
         seen.add(v)
     return 100.0 * dup / n if n else None
+
+
+def warning_metrics(log: list[dict]) -> dict[str, float | None]:
+    """Warning stats from the logged scorecards (any condition). Rows without a scorecard
+    (older logs, errors) are ignored."""
+    by_agent: dict[str, list[int]] = {}
+    for r in log:
+        raw = r.get("scorecard")
+        if r.get("outcome") not in ("executed", "cache_hit", "deduped") or not raw:
+            continue
+        try:
+            n = len(json.loads(raw)["warnings"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        by_agent.setdefault(str(r.get("agent_id")), []).append(n)
+    counts = [n for seq in by_agent.values() for n in seq]
+    pairs = [(a, b) for seq in by_agent.values() for a, b in zip(seq, seq[1:], strict=False) if a]
+    return {
+        "warnings_per_query": sum(counts) / len(counts) if counts else None,
+        "warned_query_pct": 100.0 * sum(n > 0 for n in counts) / len(counts) if counts else None,
+        "warned_then_cleaner_pct": (
+            100.0 * sum(b < a for a, b in pairs) / len(pairs) if pairs else None
+        ),
+    }
 
 
 def _llm_cost(model: str, tin: int, tout: int) -> float | None:
@@ -381,6 +441,7 @@ def seed_metrics(
         "wall_s": info.get("wall_s"),
         "est_error_median": statistics.median(errs) if errs else None,
         "est_error_p90": _pct(errs, 0.9),
+        **warning_metrics(log),
     }
     if multi:
         m["attempt_success_pct"] = 100.0 * n_correct / n_att if n_att else None
@@ -463,6 +524,9 @@ _ROWS = [
     ("llm_output_tokens_per_solved", "LLM output tokens / solved"),
     ("llm_turns_per_solved", "LLM turns / solved"),
     ("llm_cost_usd", "LLM cost USD"),
+    ("warnings_per_query", "warnings / query (mean count)"),
+    ("warned_query_pct", "queries with any warning %"),
+    ("warned_then_cleaner_pct", "warned queries followed by a cleaner next query %"),
     ("wall_s", "wall time (s)"),
     ("est_error_median", "estimator error median"),
     ("est_error_p90", "estimator error p90"),
