@@ -181,3 +181,26 @@ Reading:
 - The commonest filter near-miss: a monthly summary with `WHERE pickup_at >= '2024-01-01' AND pickup_at < '2024-05-01'`, asked after the same summary without WHERE. It is derivable in principle, because the bounds align with the date_trunc('month') groups, but that needs range-alignment reasoning. The conservative rule rejects it, correctly.
 - Other blockers: count(DISTINCT ...), median, and ratios like 100*sum(..)/count(*) are not rebuildable from partial results.
 - 1 seed, one model, 10 tasks: a different workload (dashboards, drill-downs) could favour roll-up.
+
+## Phase 3 tuning run (2026-11-18): REAL agent, Claude Haiku, open split, B vs S
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition B,S --seeds 1 --attempts 10 --split open --workers 4 --db data/real.duckdb --out data/runs --max-usd 1` (run dir `data/runs/20261118-113332-ad61`). LLM spend: $0.2238. B = cache only; S = cache + scorecard shown to the agent + one prompt line. 1 seed.
+
+| metric | B | S |
+|---|---|---|
+| attempt success % | 100 | 100 |
+| scan rows / attempt | 4,120,240 | 4,891,642 |
+| queries / attempt | 1.33 | 1.17 |
+| duplicate query % | 52.7 | 44.4 |
+| cache hit rate | 0.527 | 0.444 |
+| LLM input tokens / solved task (10 attempts) | 92,031 | 90,629 |
+| LLM output tokens / solved task | 4,289 | 3,936 |
+| LLM cost USD | 0.113 | 0.110 |
+| queries with any warning % | 0.76 | 0.86 |
+| estimator error median / p90 | 0.47 / 0.90 | 0.67 / 0.93 |
+
+Reading:
+- Lint warnings almost never fire (under 1% of queries): Haiku already writes filtered, aggregated SQL. The scorecard has little to say on this workload.
+- S issued 12% fewer queries per attempt, with -1.5% input and -8% output tokens. With fewer queries there were fewer repeats, so the cache hit rate fell and scan rows rose 19%. Single seed: treat these as noise-level until held out.
+- No tuning target, so tuning stops here (0 further rounds). Held-out is run once next.
+- Estimator: with LIMIT-aware estimates the real-workload p90 error is 0.9 (target was < 5x).
