@@ -388,5 +388,135 @@
    "rel_tol": 0.001,
    "abs_tol": 0.01
   }
+ },
+ {
+  "id": "O01",
+  "split": "open",
+  "dataset": "taxi",
+  "question": "Taxi revenue grew a lot in March 2024 compared with February 2024. Investigate what drove it. Which pickup zone contributed the largest increase in revenue? Submit the zone id.",
+  "reference_sql": "SELECT pu_location_id FROM taxi WHERE pickup_at >= TIMESTAMP '2024-02-01' AND pickup_at < TIMESTAMP '2024-04-01' GROUP BY 1 ORDER BY sum(total_amount) FILTER (WHERE month(pickup_at) = 3) - sum(total_amount) FILTER (WHERE month(pickup_at) = 2) DESC LIMIT 1",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0,
+   "abs_tol": 0
+  }
+ },
+ {
+  "id": "O02",
+  "split": "open",
+  "dataset": "taxi",
+  "question": "Was the March 2024 revenue growth over February 2024 driven more by more trips or by bigger tickets? Submit the percentage growth in the number of trips from February to March (for example 12.3).",
+  "reference_sql": "SELECT 100.0 * count(*) FILTER (WHERE month(pickup_at) = 3) / count(*) FILTER (WHERE month(pickup_at) = 2) - 100 FROM taxi WHERE pickup_at >= TIMESTAMP '2024-02-01' AND pickup_at < TIMESTAMP '2024-04-01'",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.01,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "O03",
+  "split": "open",
+  "dataset": "taxi",
+  "question": "Look at daily demand in March 2024. Which day was the busiest for taxi pickups? Submit the date.",
+  "reference_sql": "SELECT CAST(pickup_at AS DATE) FROM taxi WHERE pickup_at >= TIMESTAMP '2024-03-01' AND pickup_at < TIMESTAMP '2024-04-01' GROUP BY 1 ORDER BY count(*) DESC LIMIT 1",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0,
+   "abs_tol": 0
+  }
+ },
+ {
+  "id": "O04",
+  "split": "open",
+  "dataset": "taxi",
+  "question": "Audit the taxi data for obviously bad records. What percentage of all trips have a negative total charge? Submit the percentage (for example 0.5).",
+  "reference_sql": "SELECT 100.0 * count(*) FILTER (WHERE total_amount < 0) / count(*) FROM taxi",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.01,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "O05",
+  "split": "open",
+  "dataset": "taxi",
+  "question": "How does tipping differ by payment method? Find the payment type with the highest average tip and submit that average tip in dollars.",
+  "reference_sql": "SELECT avg(tip_amount) FROM taxi GROUP BY payment_type ORDER BY avg(tip_amount) DESC LIMIT 1",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.02,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "O06",
+  "split": "open",
+  "dataset": "taxi",
+  "question": "When during the day is taxi demand highest? Submit the hour of day (0-23) with the most pickups.",
+  "reference_sql": "SELECT hour(pickup_at) FROM taxi GROUP BY 1 ORDER BY count(*) DESC LIMIT 1",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0,
+   "abs_tol": 0
+  }
+ },
+ {
+  "id": "O07",
+  "split": "open",
+  "dataset": "hits",
+  "question": "Explore where the web traffic comes from. Ignoring hits that did not come from a search engine, which search engine sends the most hits? Submit its searchengineid.",
+  "reference_sql": "SELECT searchengineid FROM hits WHERE searchengineid <> 0 GROUP BY 1 ORDER BY count(*) DESC LIMIT 1",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0,
+   "abs_tol": 0
+  }
+ },
+ {
+  "id": "O08",
+  "split": "open",
+  "dataset": "hits",
+  "question": "Which region has the largest audience? Submit the regionid with the most distinct users.",
+  "reference_sql": "SELECT regionid FROM hits GROUP BY 1 ORDER BY count(DISTINCT userid) DESC LIMIT 1",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0,
+   "abs_tol": 0
+  }
+ },
+ {
+  "id": "O09",
+  "split": "open",
+  "dataset": "hits",
+  "question": "How important is mobile traffic for this site? Submit the percentage of hits that come from mobile devices.",
+  "reference_sql": "SELECT 100.0 * avg(ismobile) FROM hits",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.01,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "O10",
+  "split": "open",
+  "dataset": "hits",
+  "question": "Which operating system do most users run? Submit the os value with the most distinct users.",
+  "reference_sql": "SELECT os FROM hits GROUP BY 1 ORDER BY count(DISTINCT userid) DESC LIMIT 1",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0,
+   "abs_tol": 0
+  }
  }
 ]

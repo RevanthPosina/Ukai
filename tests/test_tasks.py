@@ -15,16 +15,16 @@ TASKS = json.loads((BENCH / "tasks.json").read_text())
 GT = json.loads((BENCH / "ground_truth.json").read_text())
 
 
-def test_thirty_unique_tasks():
+def test_forty_unique_tasks():
     ids = [t["id"] for t in TASKS]
-    assert len(ids) == 30 and len(set(ids)) == 30
+    assert len(ids) == 40 and len(set(ids)) == 40
 
 
 def test_splits_and_datasets():
-    assert Counter(t["split"] for t in TASKS) == {"dev": 20, "heldout": 10}
+    assert Counter(t["split"] for t in TASKS) == {"dev": 20, "heldout": 10, "open": 10}
     by = Counter(t["dataset"] for t in TASKS)
     assert set(by) == {"taxi", "hits"} and by["taxi"] >= 18 and by["hits"] >= 8
-    for split in ("dev", "heldout"):
+    for split in ("dev", "heldout", "open"):
         assert {t["dataset"] for t in TASKS if t["split"] == split} == {"taxi", "hits"}
 
 
@@ -34,7 +34,10 @@ def test_task_shape():
         a = t["answer"]
         assert a["kind"] in ("scalar", "rows")
         assert isinstance(a["ordered"], bool)
-        assert a["rel_tol"] == 0.001 and a["abs_tol"] == 0.01
+        if t["split"] == "open":  # vaguer questions: one scalar key fact, up to 2% slack
+            assert a["kind"] == "scalar" and 0 <= a["rel_tol"] <= 0.02 and a["abs_tol"] <= 0.01
+        else:
+            assert a["rel_tol"] == 0.001 and a["abs_tol"] == 0.01
         assert t["question"].strip() and t["reference_sql"].strip()
         assert t["dataset"] in t["reference_sql"]
 
@@ -77,3 +80,12 @@ def test_reference_sql_matches_ground_truth_on_db():
             assert r.correct, f"{t['id']}: {r.reason}"
     finally:
         con.close()
+
+
+def test_open_task_grading_is_strict_on_ids_and_loose_on_rates():
+    by = {t["id"]: t for t in TASKS}
+    assert check(by["O01"], "132").correct and check(by["O01"], [[132.0]]).correct
+    assert not check(by["O01"], 138).correct
+    assert check(by["O03"], "2024-03-09").correct and not check(by["O03"], "2024-03-14").correct
+    assert check(by["O02"], 19.1).correct and not check(by["O02"], 17.0).correct
+    assert check(by["O05"], 4.15).correct and not check(by["O05"], 3.9).correct
