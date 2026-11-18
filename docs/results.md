@@ -68,3 +68,27 @@ Reading:
 - Redundancy was NOT observed. The agent one-shots almost every task: about 1.2 queries per task, the schema comes from the get_schema tool, and it doesn't explore. Our 30 questions name exact columns, filters and rounding, so they invite one-shot SQL. That is a property of the task set as much as of the agent.
 - B vs A: no reuse happened, so B saved nothing. The 1% scan difference is T27 using one fewer query.
 - Wall time is dominated by the LLM (~37 s per task); DuckDB time is negligible.
+
+## Phase 2 open-ended run (2026-11-18): REAL agent, local open-weight model, concurrent
+
+Command: `uv run python -m ukaidb.bench run --agent ollama --model gemma4 --condition A,B --seeds 1 --split open --workers 4 --db data/real.duckdb --out data/runs` (run dir `data/runs/20261118-094808-8fd8`, 11 min 17 s total, $0).
+Agent: REAL, `ollama:gemma4`, temperature 0, 4 concurrent agents sharing one engine per condition, 1 seed. Tasks: the 10 `open` tasks (O01-O10): goal-style questions in three overlapping themes, graded on one key fact. Data: REAL.
+
+| metric | A (no reuse) | B (cache + dedup) |
+|---|---|---|
+| tasks solved | 9 / 10 | 9 / 10 |
+| scan rows / task | 6,193,270 | 6,193,270 |
+| queries / task | 1.3 | 1.4 |
+| duplicate query % | 0 | 0 |
+| shape-duplicate % | 7.7 | 7.1 |
+| cache hit rate | 0 | 0 |
+| LLM input tokens / solved | 7,340 | 8,018 |
+| LLM turns / solved | 3.67 | 3.78 |
+| wall time (s) | 366 | 311 |
+| estimator error median / p90 | 0.365 / 1.50 | 0.365 / 1.50 |
+
+Failure (both conditions): O04 submitted the fraction 0.0121 instead of the percentage 1.21 (unit error, right number).
+
+Reading:
+- Still no redundancy. 9 of 10 tasks took one query; only O01 (the "what drove March" task) took 3-4, and those were refinements, not repeats. Concurrent agents on overlapping themes issued no identical queries, so the cache had nothing to serve.
+- Wall-time difference is Ollama queueing noise (it serializes requests), not reuse.

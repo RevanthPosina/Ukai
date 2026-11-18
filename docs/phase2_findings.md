@@ -21,3 +21,8 @@ then `uv run python -m ukaidb.bench report --run data/runs/<run_id>`.
 - Duplicate query % = 0 in both conditions; 1.2 queries per task; 18/20 solved. Criterion 1 (>= 20% duplicates) fails here.
 - Main confound: the tasks are precise, single-answer questions with the schema handed over by a tool, so there is nothing to explore. The CIDR paper's "agentic speculation" arises in open-ended, multi-step analysis, not in Q&A.
 - What this suggests: (a) add open-ended tasks ("find the driver of the March revenue change", "which locations look anomalous") before trusting a no-go; (b) concurrent agents on overlapping questions (the realistic multi-agent case) were not tested, since tasks ran one at a time with distinct questions; (c) one Claude Haiku run (~$0.96) would show whether a stronger agent explores more or less.
+
+## Open-ended, concurrent evidence (2026-11-18, ollama:gemma4, 1 seed, open split, 4 workers)
+- Added 10 goal-style tasks in three overlapping themes and ran 4 agents at once on one engine. Duplicate query % = 0 again; 1.35 queries per task; 9/10 solved. Criterion 1 fails on both task sets.
+- Explanations (a) and (b) above are now tested for this agent and don't rescue the reuse thesis. Remaining open: (c) a stronger agent. Claude Haiku on the open split, 3 seeds x A,B, estimates $0.32 (`bench estimate --split open --model claude-haiku-5-5`).
+- Status: leaning no-go for result reuse as the headline. Budgets (admission, wall-time kill) and pools remain untested as a value proposition, not disproven.
