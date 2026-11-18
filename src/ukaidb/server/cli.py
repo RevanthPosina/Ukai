@@ -23,6 +23,17 @@ def _common() -> argparse.ArgumentParser:
     return p
 
 
+def _prov_common() -> argparse.ArgumentParser:
+    """Options of the provenance commands. They read the two logs in the state dir only, so
+    --db and --lake are accepted for symmetry and used just to locate the state dir."""
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--db", default=DEFAULT_DB, help="DuckDB file (default: %(default)s)")
+    p.add_argument("--lake", default=None, metavar="ROOT", help="DuckLake root (state: ROOT/state)")
+    p.add_argument("--state", default=None, help="state dir (default: <lake>/state or the usual)")
+    p.add_argument("--json", action="store_true")
+    return p
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = _common()
     ap = argparse.ArgumentParser(
@@ -59,6 +70,20 @@ def build_parser() -> argparse.ArgumentParser:
     q = psub.add_parser("discard", parents=[common])
     q.add_argument("id")
     psub.add_parser("list", parents=[common])
+
+    prov = _prov_common()
+    p = sub.add_parser("lineage", parents=[prov], help="where a query's answer came from")
+    p.add_argument("query_id")
+    p = sub.add_parser("impact", parents=[prov], help="what a write event made stale")
+    p.add_argument("event_id")
+    p = sub.add_parser("why", parents=[prov], help="which events invalidated a query's answer")
+    p.add_argument("query_id")
+    p = sub.add_parser("events", parents=[prov], help="show the write-event log")
+    p.add_argument("--tail", type=int, default=20, metavar="N")
+    p = sub.add_parser("graph", help="provenance graph tools")
+    gsub = p.add_subparsers(dest="graph_cmd", required=True)
+    q = gsub.add_parser("export", parents=[prov], help="write nodes.parquet and edges.parquet")
+    q.add_argument("dir")
 
     p = sub.add_parser("mcp", help="serve the MCP tools over stdio on a DuckLake")
     p.add_argument("--lake", required=True, metavar="ROOT", help="DuckLake root folder")
@@ -206,6 +231,92 @@ def _cmd_pool(engine, args) -> int:
     return 0
 
 
+def _state_dir(args: argparse.Namespace) -> Path:
+    if args.state:
+        return Path(args.state)
+    return Path(args.lake) / "state" if args.lake else Path(_name.STATE_DIR_DEFAULT)
+
+
+def _cmd_prov(args) -> int:
+    """lineage / impact / why / events / graph export, from the logs in the state dir."""
+    from ukaidb.engine.events import read_jsonl
+    from ukaidb.engine.provenance import Provenance
+
+    state = _state_dir(args)
+    if args.cmd == "events":
+        rows = read_jsonl(state / "events.jsonl")
+        n = max(args.tail, 0)
+        for r in rows[-n:] if n else []:
+            if args.json:
+                print(_dump(r))
+            else:
+                where = f" pool={r['pool_id']}" if r.get("pool_id") else ""
+                tbl = f" table={r['table']}" if r.get("table") else ""
+                print(
+                    f"{r.get('ts')} {r.get('event_id')} {r.get('kind')}{where}{tbl} "
+                    f"agent={r.get('agent_id')} rows={r.get('rows')} "
+                    f"{r.get('before_token')} -> {r.get('after_token')}"
+                )
+        return 0
+    g = Provenance.from_state_dir(state)
+    try:
+        if args.cmd == "lineage":
+            out = g.lineage(args.query_id)
+            if args.json:
+                print(_dump(out))
+            else:
+                print(f"source:    {out['source']}")
+                print("chain:     " + " -> ".join(out["chain"]))
+                for t, snap in sorted(out["snapshots"].items()):
+                    print(f"snapshot:  {t} = {snap}")
+                for ev in out["events"]:
+                    rows = g.event_rows(ev)
+                    first = rows[0] if rows else {}
+                    print(
+                        f"event:     {ev} {first.get('kind')} {first.get('table') or ''}".rstrip()
+                    )
+        elif args.cmd == "impact":
+            out = g.impact(args.event_id)
+            if args.json:
+                print(_dump(out))
+            else:
+                print(f"event {args.event_id} superseded {len(out['superseded'])} snapshot(s)")
+                print(f"stale:      {len(out['stale'])} queries")
+                print(f"pinned:     {len(out['pinned'])} pool queries (stale by design)")
+                print(f"unaffected: {out['unaffected']} answered queries")
+                for agent, d in sorted(out["by_agent"].items()):
+                    print(f"  agent {agent}: stale={len(d['stale'])} pinned={len(d['pinned'])}")
+                for task, d in sorted(out["by_task"].items()):
+                    print(f"  task {task}: stale={len(d['stale'])} pinned={len(d['pinned'])}")
+                for q in out["stale"]:
+                    print(f"  stale  {q}")
+                for q in out["pinned"]:
+                    print(f"  pinned {q}")
+        elif args.cmd == "why":
+            evs = g.why_invalidated(args.query_id)
+            if args.json:
+                print(_dump({"query_id": args.query_id, "events": evs}))
+            elif not evs:
+                print("current: every snapshot this answer read is still current")
+            else:
+                for ev in evs:
+                    rows = g.event_rows(ev)
+                    first = rows[0] if rows else {}
+                    tbls = ",".join(sorted({r["table"] for r in rows if r.get("table")}))
+                    print(f"invalidated by {ev} {first.get('kind')} {tbls}".rstrip())
+        else:
+            paths = g.export(args.dir)
+            print(_dump(paths) if args.json else f"wrote {paths['nodes']} and {paths['edges']}")
+    except KeyError as e:
+        msg = e.args[0] if e.args else "unknown id"
+        if args.json:
+            print(_dump({"error": {"code": "unknown_id", "message": msg}}))
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return 2
+    return 0
+
+
 LAKE_TABLES = ("taxi", "hits")
 
 
@@ -282,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
     as_json = bool(getattr(args, "json", False)) or args.cmd == "explain"
     engine = None
     try:
+        if args.cmd in ("lineage", "impact", "why", "events", "graph"):
+            return _cmd_prov(args)
         if args.cmd in ("mcp", "lake", "demo"):
             return {"mcp": _cmd_mcp, "lake": _cmd_lake, "demo": _cmd_demo}[args.cmd](args)
         engine = _make_engine(args)

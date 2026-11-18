@@ -112,6 +112,12 @@ class ToolBox:
         self.queries = 0
         self._schema: dict[str, Any] | None = None
         self._mu = threading.Lock()
+        self._tls = threading.local()  # last_query_id, per calling thread
+
+    @property
+    def last_query_id(self) -> str | None:
+        """query_id of this thread's last successful run_query (not part of the tool output)."""
+        return getattr(self._tls, "last_query_id", None)
 
     def run_query(self, sql: str) -> dict[str, Any]:
         with self._mu:
@@ -120,6 +126,7 @@ class ToolBox:
             res = self.engine.run(self.session, sql, task_id=self.task_id)
         except UkaiError as e:
             return {"status": "error", "error": e.to_dict()}
+        self._tls.last_query_id = res.provenance.query_id
         t = res.table
         head = t.slice(0, self.row_cap)
         cols = [c.to_pylist() for c in head.columns]

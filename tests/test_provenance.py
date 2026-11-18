@@ -10,7 +10,7 @@ import pytest
 from ukaidb.bench.synthetic import make_big, make_trips
 from ukaidb.engine.api import AgentEngine
 
-from .conftest import N_TRIPS, seed
+from .conftest import N_TRIPS, CountingBackend, seed
 
 Q_TRIPS = "SELECT city, count(*) AS n FROM trips GROUP BY city"
 Q_BIG = "SELECT sum(x) AS s FROM big"
@@ -184,7 +184,7 @@ def test_graph_rebuilds_identically_from_logs(backend, tmp_path):
     g1 = e.provenance()
     nodes, edges = g1.node_set(), g1.edge_set()
     e.close()
-    e2 = AgentEngine(backend, state_dir=tmp_path / "s")
+    e2 = AgentEngine(CountingBackend(), state_dir=tmp_path / "s")  # graph comes from the logs only
     g2 = e2.provenance()
     assert g2.node_set() == nodes and g2.edge_set() == edges
     e2.close()

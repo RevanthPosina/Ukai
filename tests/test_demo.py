@@ -63,6 +63,7 @@ def test_demo_offline_all_acts(tmp_path, capsys):
     assert "cross_join" in out  # act 3
     assert "merge_conflict" in out and "rebased" in out  # act 4
     assert "reuse" in out and "LLM tokens" in out  # act 5
+    assert "Act 6: what did this merge affect?" in out  # act 6
     assert digest(lake) == before  # the lake the demo was pointed at is not written
 
 

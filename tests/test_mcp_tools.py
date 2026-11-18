@@ -31,6 +31,7 @@ EXPECTED_TOOLS = {
     "merge_pool",
     "discard_pool",
     "compare",
+    "explain_result",
 }
 
 
@@ -114,3 +115,32 @@ def test_pools_are_private_for_reads_too(tools):
     assert other.run_query("SELECT 1 AS x", pool_id=pid)["status"] == "error"
     assert other.diff_pool(pid, "trips")["status"] == "error"
     assert other.compare("SELECT 1 AS x", pools=["main", pid])["status"] == "error"
+
+
+# ---------- Phase 7: explain_result and event attribution ----------
+
+
+def test_explain_result_own_query_and_foreign_refused(tools):
+    q = tools.run_query("SELECT count(*) AS n FROM trips")["query_id"]
+    out = tools.explain_result(q)
+    assert out["status"] == "ok" and out["lineage"]["source"] == q
+    assert out["lineage"]["chain"] == [q] and out["why_invalidated"] == []
+    assert out["events"] and out["events"][0]["kind"] == "load_table"
+    other = UkaiTools(tools.engine, agent_id="other")
+    # the other agent hits the cache: its own chain runs through claude's query, which is hidden
+    q2 = other.run_query("SELECT count(*) AS n FROM trips")["query_id"]
+    lin = other.explain_result(q2)["lineage"]
+    assert lin["chain"][0] == q2 and q not in lin["chain"] and q != lin["source"]
+    for bad in (q, "nope"):
+        r = other.explain_result(bad)
+        assert r["status"] == "error" and r["error"]["code"] == "forbidden_statement"
+    other.close()
+
+
+def test_pool_events_are_attributed_to_the_agent(tools):
+    pid = tools.create_pool("c")["pool_id"]
+    tools.pool_write(pid, "trips", op="delete", where="id <= 5")
+    tools.merge_pool(pid)
+    kinds = {r["kind"]: r["agent_id"] for r in tools.engine.read_events()}
+    assert kinds["create_pool"] == kinds["pool_delete"] == kinds["merge"] == "claude"
+    assert kinds["load_table"] is None

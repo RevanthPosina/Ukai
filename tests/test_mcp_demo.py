@@ -28,15 +28,18 @@ def _last_json(messages) -> dict:
 
 
 class FakeClaude:
-    """Walks the nine steps; pool ids are read back from the previous tool result."""
+    """Walks the ten steps; pool ids are read back from the previous tool result."""
 
     def __init__(self) -> None:
         self.n = 0
         self.pools: list[str] = []
+        self.qid: str | None = None
         self.messages = SimpleNamespace(create=self.create)
 
     def create(self, *, messages, **_kw):
         n, self.n = self.n, self.n + 1
+        if n == 3:  # result of run_query
+            self.qid = _last_json(messages).get("query_id")
         if n in (4, 8):  # results of create_pool
             self.pools.append(_last_json(messages)["pool_id"])
         p1 = self.pools[0] if self.pools else None
@@ -53,6 +56,7 @@ class FakeClaude:
             lambda: _use(n, "create_pool", name="scratch"),
             lambda: _use(n, "discard_pool", pool_id=self.pools[-1] if len(self.pools) > 1 else ""),
             lambda: _use(n, "merge_pool", pool_id=p1),
+            lambda: _use(n, "explain_result", query_id=self.qid),
         ]
         usage = SimpleNamespace(input_tokens=1000, output_tokens=50)
         if n < len(steps):

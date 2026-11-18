@@ -6,6 +6,7 @@ Five acts on a throwaway copy of a lake (the lake you point it at is never writt
   3. scorecard      the cost warnings of one deliberately bad query
   4. pools          clean up in a pool, compare, diff, merge; then a merge conflict and a rebase
   5. tally          queries, reuse, rows scanned vs a no-reuse estimate, LLM tokens and dollars
+  6. provenance     what did act 4's first merge affect? (stale and pinned queries, from the logs)
 
 Acts 2 to 4 make no LLM calls. Every number printed comes from the engine's own results and log.
 """
@@ -455,6 +456,56 @@ def tally(engine, out: Out, spend: dict[str, Any], offline: bool) -> dict[str, A
     return {"queries": len(rows), "reuse_pct": pct, "scanned": scanned, "no_reuse": no_reuse}
 
 
+def act_provenance(engine, out: Out) -> dict[str, Any]:
+    """Act 6: impact of act 4's first merge, straight from the query and event logs. No LLM."""
+    out.heading(6, "what did this merge affect?", "Provenance graph over the query and event logs.")
+    merges = [e for e in engine.read_events() if e["kind"] == "merge"]
+    if not merges:
+        out.line("  no merge event found")
+        return {}
+    ev = merges[0]
+    g = engine.provenance()
+    imp = g.impact(ev["event_id"])
+    tables = sorted({r["table"] for r in g.event_rows(ev["event_id"]) if r.get("table")})
+    out.event(
+        "merge",
+        "event",
+        f"{ev['event_id'][:10]} merged pool {ev['pool_id']}: tables {', '.join(tables)}",
+        "green",
+    )
+    out.line(
+        f"  {'':11} superseded {len(imp['superseded'])} snapshot(s); "
+        f"{imp['unaffected']} answered queries unaffected"
+    )
+    out.line()
+    out.line(
+        f"  stale main queries: {len(imp['stale'])} (read the old main, or were served from it)"
+    )
+    for agent, d in sorted(imp["by_agent"].items()):
+        if d["stale"]:
+            out.line(f"    {agent.ljust(14)} {len(d['stale'])}")
+    out.line(
+        f"  pinned pool queries: {len(imp['pinned'])} (stale by design: pools read their base)"
+    )
+    for agent, d in sorted(imp["by_agent"].items()):
+        if d["pinned"]:
+            out.line(f"    {agent.ljust(14)} {len(d['pinned'])}")
+    if imp["stale"]:
+        q = imp["stale"][0]
+        why = g.why_invalidated(q)
+        out.line()
+        out.line(f"  why is {q[:10]} stale?")
+        for w in why:
+            rows = g.event_rows(w)
+            kinds = rows[0]["kind"] if rows else "?"
+            out.line(f"    superseded by event {w[:10]} ({kinds})")
+    out.takeaway(
+        f"{len(imp['stale'])} stale and {len(imp['pinned'])} pinned queries, "
+        "found by walking the logs; nothing re-run."
+    )
+    return {"stale": len(imp["stale"]), "pinned": len(imp["pinned"])}
+
+
 # ---------- entry ----------
 
 
@@ -492,6 +543,7 @@ def run_demo(lake: str | Path, *, offline: bool, max_usd: float, pace: float, ou
         act_scorecard(engine, out)
         act_pools(engine, out)
         tally(engine, out, spend, offline)
+        act_provenance(engine, out)
         out.line(out.c("dim", f"  demo wall time {time.perf_counter() - t0:.0f} s"))
         return 0
     finally:

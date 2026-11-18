@@ -48,9 +48,11 @@ from ukaidb.engine.budget import BudgetManager
 from ukaidb.engine.cache import CacheKey, ResultCache, SingleFlight, make_key
 from ukaidb.engine.errors import UkaiError
 from ukaidb.engine.estimator import estimate as plan_estimate
+from ukaidb.engine.events import EventLog
 from ukaidb.engine.fingerprint import fingerprint
 from ukaidb.engine.log import QueryLog
 from ukaidb.engine.poolsql import parse_assignments, validate_where
+from ukaidb.engine.provenance import Provenance as ProvenanceGraph
 from ukaidb.engine.safety import check_safe
 from ukaidb.engine.scorecard import TableRowCounts, build_scorecard
 from ukaidb.engine.session import AgentQuota, Budget, Role, Session
@@ -136,6 +138,9 @@ class AgentEngine:
         self.derive_enabled = derive_enabled
         self.cache_ttl_s = cache_ttl_s
         self.log = QueryLog(self.state_dir)
+        self.events = EventLog(self.state_dir)
+        # serializes every write call with its event so before/after tokens chain correctly
+        self._wlock = threading.RLock()
         # derivation index: (core_key, snapshot ids, pool_id) -> {cache key: parsed query}.
         # Lock order: _dlock is never held while calling into the cache.
         self._dlock = threading.Lock()
@@ -720,52 +725,152 @@ class AgentEngine:
         c.row["duration_ms"] = (time.perf_counter() - c.t0) * 1000.0
         self.log.append(c.row)
 
+    # write events (Phase 7): one event_id per write call, rows appended only after success
+    def _tok(self, table: str, pool: str | None = None) -> str | None:
+        try:
+            return self.backend.snapshot_id(table, pool)
+        except Exception:
+            return None
+
+    def _main_tokens(self) -> dict[str, str]:
+        out = {}
+        for t in sorted(self.backend.tables()):
+            tok = self._tok(t)
+            if tok is not None:
+                out[t] = tok
+        return out
+
+    def _emit(
+        self, kind: str, rows: list[dict[str, Any]], agent_id: str | None = None
+    ) -> str | None:
+        """Append `rows` to the event log under one fresh event_id; returns it (None if empty)."""
+        if not rows:
+            return None
+        eid = uuid.uuid4().hex
+        ts = time.time()
+        self.events.append(
+            [{**r, "ts": ts, "event_id": eid, "kind": kind, "agent_id": agent_id} for r in rows]
+        )
+        return eid
+
+    def read_events(self) -> list[dict]:
+        return self.events.read()
+
+    def provenance(self) -> ProvenanceGraph:
+        """The provenance graph, rebuilt from the query log and the event log."""
+        return ProvenanceGraph(self.log.read(), self.events.read())
+
     # admin data (bumps snapshots)
     def load_table(self, name: str, data: pa.Table) -> None:
-        self.backend.load_table(name, data)
+        t = name.lower()
+        with self._wlock:
+            before = self._tok(t)
+            self.backend.load_table(name, data)
+            self._emit(
+                "load_table",
+                [
+                    {
+                        "table": t,
+                        "before_token": before,
+                        "after_token": self._tok(t),
+                        "rows": data.num_rows,
+                    }
+                ],
+            )
 
     def append(self, name: str, data: pa.Table) -> None:
-        self.backend.append(name, data)
+        t = name.lower()
+        with self._wlock:
+            before = self._tok(t)
+            self.backend.append(name, data)
+            self._emit(
+                "append",
+                [
+                    {
+                        "table": t,
+                        "before_token": before,
+                        "after_token": self._tok(t),
+                        "rows": data.num_rows,
+                    }
+                ],
+            )
 
     # pools
-    def create_pool(self, name: str, parent: str | None = None, ttl_s: float | None = None) -> str:
+    def create_pool(
+        self,
+        name: str,
+        parent: str | None = None,
+        ttl_s: float | None = None,
+        *,
+        agent_id: str | None = None,
+    ) -> str:
         """Create a pool pinned to main's current state, or to `parent`'s state (nested pool).
         ttl_s: gc() discards the pool once the engine clock passes creation + ttl_s (the deadline
         is kept in memory only, so it does not survive a restart)."""
         pool_id = re.sub("[^a-z0-9_]", "_", name.lower())[:20] + "_" + uuid.uuid4().hex[:6]
-        try:
-            self.backend.create_pool(pool_id, parent)
-        except KeyError as e:
-            raise UkaiError("unknown_pool", f"pool {parent} does not exist") from e
-        except NotImplementedError as e:
-            raise UkaiError(
-                "forbidden_statement", str(e), hint="This backend has no nested pools."
-            ) from e
+        with self._wlock:
+            try:
+                self.backend.create_pool(pool_id, parent)
+            except KeyError as e:
+                raise UkaiError("unknown_pool", f"pool {parent} does not exist") from e
+            except NotImplementedError as e:
+                raise UkaiError(
+                    "forbidden_statement", str(e), hint="This backend has no nested pools."
+                ) from e
+            if parent is None:
+                pinned = self._main_tokens()
+            else:
+                pinned = {}
+                for t in sorted(self.backend.tables()):
+                    tok = self._tok(t, parent)
+                    if tok is not None:
+                        pinned[t] = tok
+            self._emit(
+                "create_pool",
+                [
+                    {
+                        "pool_id": pool_id,
+                        "parent_pool": parent,
+                        "pinned_tokens": pinned,
+                        "details": {"name": name, "ttl_s": ttl_s},
+                    }
+                ],
+                agent_id,
+            )
         if ttl_s is not None:
             with self._mu:
                 self._pool_expiry[pool_id] = self.clock() + ttl_s
         return pool_id
 
-    def discard_pool(self, pool_id: str) -> None:
+    def _discard(self, pool_id: str) -> None:
         self.backend.discard_pool(pool_id)
         self.cache.purge_pool(pool_id)  # drops the derivation index entries too
         with self._mu:
             self._pool_expiry.pop(pool_id, None)
 
-    def gc(self) -> list[str]:
-        """Discard pools whose TTL has passed; returns their ids."""
+    def discard_pool(self, pool_id: str, *, agent_id: str | None = None) -> None:
+        with self._wlock:
+            existed = pool_id in self.backend.pools()
+            self._discard(pool_id)
+            if existed:
+                self._emit("discard_pool", [{"pool_id": pool_id}], agent_id)
+
+    def gc(self, *, agent_id: str | None = None) -> list[str]:
+        """Discard pools whose TTL has passed; returns their ids (one gc event, one row each)."""
         now = self.clock()
         with self._mu:
             due = sorted(p for p, deadline in self._pool_expiry.items() if deadline <= now)
-        live = set(self.backend.pools())
         gone = []
-        for pool_id in due:
-            if pool_id in live:
-                self.discard_pool(pool_id)
-                gone.append(pool_id)
-            else:
-                with self._mu:
-                    self._pool_expiry.pop(pool_id, None)
+        with self._wlock:
+            live = set(self.backend.pools())
+            for pool_id in due:
+                if pool_id in live:
+                    self._discard(pool_id)
+                    gone.append(pool_id)
+                else:
+                    with self._mu:
+                        self._pool_expiry.pop(pool_id, None)
+            self._emit("gc", [{"pool_id": p} for p in gone], agent_id)
         return gone
 
     def _writer_pool(self, session: Session, what: str) -> str:
@@ -795,17 +900,60 @@ class AgentEngine:
         finally:
             self.cache.purge_pool(pool_id)  # old snapshots can never match again
 
+    def _pool_write_event(
+        self,
+        session: Session,
+        kind: str,
+        pool_id: str,
+        table: str,
+        fn: Any,
+        details: dict[str, Any] | None = None,
+    ) -> Any:
+        """Run one pool write under the write lock and log its event (only if it succeeded)."""
+        t = table.lower()
+        with self._wlock:
+            before = self._tok(t, pool_id)
+            out = self._pool_op(pool_id, table, fn)
+            n = out if isinstance(out, int) else None
+            self._emit(
+                kind,
+                [
+                    {
+                        "pool_id": pool_id,
+                        "table": t,
+                        "before_token": before,
+                        "after_token": self._tok(t, pool_id),
+                        "rows": n,
+                        "details": {"session_id": session.session_id, **(details or {})},
+                    }
+                ],
+                session.agent_id,
+            )
+        return out
+
     def pool_write(self, session: Session, table: str, data: pa.Table) -> None:
         """Append to the session's pool delta. Requires role 'writer' and a pool session."""
         pool_id = self._writer_pool(session, "pool_write")
-        self._pool_op(pool_id, table, lambda: self.backend.pool_append(pool_id, table, data))
+
+        def go() -> int:
+            self.backend.pool_append(pool_id, table, data)
+            return data.num_rows
+
+        self._pool_write_event(session, "pool_append", pool_id, table, go)
 
     def pool_delete(self, session: Session, table: str, where: str) -> int:
         """Delete the rows of `table` matching `where` from the session's pool; returns the
         number of rows deleted. The predicate is validated as a plain expression first."""
         pool_id = self._writer_pool(session, "pool_delete")
         pred = validate_where(table.lower(), where, pool_id)
-        return self._pool_op(pool_id, table, lambda: self.backend.pool_delete(pool_id, table, pred))
+        return self._pool_write_event(
+            session,
+            "pool_delete",
+            pool_id,
+            table,
+            lambda: self.backend.pool_delete(pool_id, table, pred),
+            {"where": where},
+        )
 
     def pool_update(self, session: Session, table: str, set: str, where: str) -> int:  # noqa: A002
         """Update rows of `table` matching `where` in the session's pool: `set` is
@@ -813,8 +961,13 @@ class AgentEngine:
         pool_id = self._writer_pool(session, "pool_update")
         pairs = parse_assignments(table.lower(), set, pool_id)
         pred = validate_where(table.lower(), where, pool_id)
-        return self._pool_op(
-            pool_id, table, lambda: self.backend.pool_update(pool_id, table, pairs, pred)
+        return self._pool_write_event(
+            session,
+            "pool_update",
+            pool_id,
+            table,
+            lambda: self.backend.pool_update(pool_id, table, pairs, pred),
+            {"set": set, "where": where},
         )
 
     def diff_pool(self, pool_id: str, table: str) -> dict[str, pa.Table]:
@@ -828,46 +981,80 @@ class AgentEngine:
         except NotImplementedError as e:
             raise UkaiError("forbidden_statement", str(e)) from e
 
-    def merge_pool(self, pool_id: str) -> dict:
+    def merge_pool(self, pool_id: str, *, agent_id: str | None = None) -> dict:
         """Apply the pool's changes to main in one transaction and close the pool. Raises
         merge_conflict (nothing applied) if a written table changed in main since pinning."""
-        try:
-            tables = self.backend.pool_merge(pool_id)
-        except KeyError as e:
-            raise UkaiError("unknown_pool", f"pool {pool_id} does not exist") from e
-        except MergeConflict as e:
-            raise UkaiError(
-                "merge_conflict",
-                str(e),
-                hint="Call rebase_pool to re-pin to current main (keeping your changes), "
-                "then merge again.",
-            ) from e
-        except BackendSQLError as e:
-            raise UkaiError("sql_error", str(e)) from e
-        except NotImplementedError as e:
-            raise UkaiError("forbidden_statement", str(e)) from e
-        self.cache.purge_pool(pool_id)
-        with self._mu:
-            self._pool_expiry.pop(pool_id, None)
+        with self._wlock:
+            before = self._main_tokens()
+            try:
+                tables = self.backend.pool_merge(pool_id)
+            except KeyError as e:
+                raise UkaiError("unknown_pool", f"pool {pool_id} does not exist") from e
+            except MergeConflict as e:
+                raise UkaiError(
+                    "merge_conflict",
+                    str(e),
+                    hint="Call rebase_pool to re-pin to current main (keeping your changes), "
+                    "then merge again.",
+                ) from e
+            except BackendSQLError as e:
+                raise UkaiError("sql_error", str(e)) from e
+            except NotImplementedError as e:
+                raise UkaiError("forbidden_statement", str(e)) from e
+            self.cache.purge_pool(pool_id)
+            with self._mu:
+                self._pool_expiry.pop(pool_id, None)
+            rows = [
+                {
+                    "pool_id": pool_id,
+                    "table": t,
+                    "before_token": before.get(t),
+                    "after_token": self._tok(t),
+                    "rows": int(c.get("added", 0)) + int(c.get("removed", 0)),
+                    "details": dict(c),
+                }
+                for t, c in sorted(tables.items())
+            ]
+            self._emit("merge", rows or [{"pool_id": pool_id}], agent_id)
         return {"tables": tables}  # main snapshot ids moved, so main cache entries are stale
 
-    def rebase_pool(self, pool_id: str) -> None:
+    def rebase_pool(self, pool_id: str, *, agent_id: str | None = None) -> None:
         """Re-pin the pool to current main, keeping its delta and tombstones. Raises
         merge_conflict if a row the pool deleted no longer exists in main."""
-        try:
-            self.backend.pool_rebase(pool_id)
-        except KeyError as e:
-            raise UkaiError("unknown_pool", f"pool {pool_id} does not exist") from e
-        except MergeConflict as e:
-            raise UkaiError(
-                "merge_conflict", str(e), hint="Discard the pool or redo the conflicting delete."
-            ) from e
-        except BackendSQLError as e:
-            raise UkaiError("sql_error", str(e)) from e
-        except NotImplementedError as e:
-            raise UkaiError("forbidden_statement", str(e)) from e
-        finally:
-            self.cache.purge_pool(pool_id)
+        with self._wlock:
+            names = sorted(self.backend.tables())
+            before = {t: self._tok(t, pool_id) for t in names}
+            try:
+                self.backend.pool_rebase(pool_id)
+            except KeyError as e:
+                raise UkaiError("unknown_pool", f"pool {pool_id} does not exist") from e
+            except MergeConflict as e:
+                raise UkaiError(
+                    "merge_conflict",
+                    str(e),
+                    hint="Discard the pool or redo the conflicting delete.",
+                ) from e
+            except BackendSQLError as e:
+                raise UkaiError("sql_error", str(e)) from e
+            except NotImplementedError as e:
+                raise UkaiError("forbidden_statement", str(e)) from e
+            finally:
+                self.cache.purge_pool(pool_id)
+            pinned = self._main_tokens()
+            rows = []
+            for t in names:
+                after = self._tok(t, pool_id)
+                if after != before[t]:
+                    rows.append(
+                        {
+                            "pool_id": pool_id,
+                            "table": t,
+                            "before_token": before[t],
+                            "after_token": after,
+                            "pinned_tokens": pinned,
+                        }
+                    )
+            self._emit("rebase", rows or [{"pool_id": pool_id, "pinned_tokens": pinned}], agent_id)
 
     def compare(self, session: Session, sql: str, pools: list[str | None]) -> pa.Table:
         """Run `sql` against each pool (None = main) through run() and union the results with
@@ -964,3 +1151,4 @@ class AgentEngine:
                 pass
         self.backend.close()
         self.log.close()
+        self.events.close()

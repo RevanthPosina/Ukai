@@ -39,6 +39,7 @@ TOOL_NAMES: tuple[str, ...] = (
     "merge_pool",
     "discard_pool",
     "compare",
+    "explain_result",
 )
 
 ROW_CAP = 50
@@ -159,7 +160,8 @@ class UkaiTools:
         if out["status"] != "ok":
             return out
         payload = {k: v for k, v in out.items() if k != "status"}
-        return _ok(result=render_tool_result(payload))
+        # the id is the agent's own: it feeds explain_result and carries no cross-agent data
+        return _ok(result=render_tool_result(payload), query_id=box.last_query_id)
 
     @_guard
     def estimate_cost(self, sql: str, pool_id: str | None = None) -> dict[str, Any]:
@@ -178,7 +180,7 @@ class UkaiTools:
     def create_pool(self, name: str, parent: str | None = None) -> dict[str, Any]:
         if parent is not None:
             self._owned(parent, "create_pool")
-        pool_id = self.engine.create_pool(name, parent)
+        pool_id = self.engine.create_pool(name, parent, agent_id=self.agent_id)
         with self._mu:
             self.pools.add(pool_id)
         return _ok(pool_id=pool_id)
@@ -272,7 +274,7 @@ class UkaiTools:
     @_guard
     def merge_pool(self, pool_id: str) -> dict[str, Any]:
         self._owned(pool_id, "merge_pool")
-        out = self.engine.merge_pool(pool_id)
+        out = self.engine.merge_pool(pool_id, agent_id=self.agent_id)
         self._drop_pool_sessions(pool_id)
         with self._mu:
             self.pools.discard(pool_id)
@@ -282,7 +284,7 @@ class UkaiTools:
     def discard_pool(self, pool_id: str) -> dict[str, Any]:
         self._owned(pool_id, "discard_pool")
         self._drop_pool_sessions(pool_id)
-        self.engine.discard_pool(pool_id)
+        self.engine.discard_pool(pool_id, agent_id=self.agent_id)
         with self._mu:
             self.pools.discard(pool_id)
         return _ok(pool_id=pool_id)
@@ -296,6 +298,53 @@ class UkaiTools:
         s, _ = self._reader(None)
         t = self.engine.compare(s, sql, ids)
         return _ok(result=render_tool_result(_table_payload(t)))
+
+    @_guard
+    def explain_result(self, query_id: str) -> dict[str, Any]:
+        """Lineage and invalidation events of a query this agent ran. Other agents' query ids
+        are refused the same way as unknown ones, so ids cannot be probed."""
+        refuse = UkaiError(
+            "forbidden_statement",
+            f"explain_result: query {query_id} was not run by this agent",
+            hint="Use a query_id from your own run_query results.",
+        )
+        g = self.engine.provenance()
+        try:
+            owner = g.query_row(query_id).get("agent_id")
+        except KeyError:
+            raise refuse from None
+        if owner != self.agent_id:
+            raise refuse
+        lin = g.lineage(query_id)
+
+        def own(qid: str) -> str:  # other agents' query ids are never revealed
+            try:
+                owner = g.query_row(qid).get("agent_id")
+            except KeyError:
+                owner = None
+            return qid if owner == self.agent_id else "(another agent's query)"
+
+        lineage = {
+            "source": own(lin["source"]),
+            "chain": [own(q) for q in lin["chain"]],
+            "snapshots": lin["snapshots"],
+            "events": lin["events"],
+        }
+        events = []
+        for e in lin["events"]:
+            rows = g.event_rows(e)
+            tables = sorted({r["table"] for r in rows if r.get("table")})
+            if rows:
+                events.append(
+                    {"event_id": e, "kind": rows[0].get("kind"), "tables": tables}
+                    | {"ts": rows[0].get("ts")}
+                )
+        return _ok(
+            query_id=query_id,
+            lineage=lineage,
+            why_invalidated=g.why_invalidated(query_id),
+            events=events,
+        )
 
 
 def build_server(engine: AgentEngine, agent_id: str = "mcp"):
@@ -407,6 +456,18 @@ def build_server(engine: AgentEngine, agent_id: str = "mcp"):
     )
     def compare(sql: str, pools: list[str]) -> dict[str, Any]:
         return tools.compare(sql, pools)
+
+    @server.tool(
+        name="explain_result",
+        description=(
+            "Explain one of your own query results: its lineage (which executed query produced "
+            "it, the table snapshots it read, the write events behind them) and why_invalidated "
+            "(write events that have since made it stale; empty if still current). Only query "
+            "ids from your own run_query results are accepted."
+        ),
+    )
+    def explain_result(query_id: str) -> dict[str, Any]:
+        return tools.explain_result(query_id)
 
     return server
 

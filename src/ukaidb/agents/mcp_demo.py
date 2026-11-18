@@ -47,7 +47,10 @@ TASK = """Do these steps in order using the tools:
 8. Create a second pool named scratch, then discard it (create_pool, discard_pool).
 9. Merge the cleanup pool into main (merge_pool), then run the count query once more to
    confirm main now has no negative trips.
-Finish with a 3-line summary: the counts before and after, and the rows the diff reported."""
+10. Explain the result of your step-3 query (explain_result with its query_id from step 3) and
+   say whether it is now stale and which event made it so.
+Finish with a 4-line summary: the counts before and after, the rows the diff reported, and
+what explain_result said about the step-3 result."""
 
 
 def _short(text: str, n: int = RESULT_CHARS) -> str:
