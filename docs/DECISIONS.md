@@ -90,3 +90,22 @@ One line each: decision, why, date.
 
 - User approved about $2 (cap $2.50) for 3-seed A/B/D headline runs on open + heldout; project total about $3.2 of $5. 2026-11-18
 - License: MIT (user's choice). 2026-11-18
+
+## Phase 7 contracts
+
+- **Event log** (`<state_dir>/events.jsonl`, append-only, flushed per line like the query log, torn trailing lines ignored).
+  - Fields: v, ts, event_id, kind, agent_id, pool_id, table, before_token, after_token, parent_pool, pinned_tokens (JSON table -> token), rows, details.
+  - Kinds: load_table, append, create_pool, pool_append, pool_delete, pool_update, merge, rebase, discard_pool, gc.
+  - Every engine write call appends events with exactly one new event_id. A merge, or a gc that drops several pools, writes one row per table or pool under that shared id. Queries never write events. `AgentEngine.read_events()` returns the rows. 2026-11-18
+- **Provenance** (`engine/provenance.py`, pure Python, rebuilt from query_log.jsonl + events.jsonl).
+  - `AgentEngine.provenance()` returns an object with:
+    - `lineage(qid)` -> {source, chain, snapshots, events}
+    - `impact(event_id)` -> {stale, pinned, by_agent}
+    - `why_invalidated(qid)` -> [event_id]
+    - `export(dir)` -> {"nodes": path, "edges": path}
+    - `node_set()` / `edge_set()`, for equality checks
+  - Edge kinds: served_from, read, by, for, in, next (labelled event_id), pinned_at, child_of, merged.
+  - Export schema:
+    - edges(src, dst, kind, event_id)
+    - nodes(id, kind, pool_id, agent_id, task_id, ts)
+  - Query-level provenance only, not tuple-level. 2026-11-18
