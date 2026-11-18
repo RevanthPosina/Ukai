@@ -85,3 +85,8 @@ One line each: decision, why, date.
     - TTLs are in memory only.
     - Discarded pools' Parquet files stay until DuckLake snapshot expiry runs.
 - MCP review (2026-11-18): pools are private to their creating agent for reads too (run_query, estimate_cost, diff_pool, compare), not only writes; the review found other agents could read them.
+
+## Phase 6 decisions
+
+- User approved about $2 (cap $2.50) for 3-seed A/B/D headline runs on open + heldout; project total about $3.2 of $5. 2026-11-18
+- License: MIT (user's choice). 2026-11-18
