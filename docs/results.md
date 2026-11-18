@@ -254,3 +254,25 @@ Command: `uv run python -m ukaidb.bench.layout --runs data/runs/20261118-104314-
 | other | 50 | 915 ms | 946 ms | +3.4% | 1.00 |
 
 Reading: no meaningful gain. The source table is already nearly time-ordered (corr(rowid, epoch(pickup_at)) = 0.956), because it was loaded one month file at a time, so DuckDB's zonemaps already prune time filters. Dropped as a Phase 4 technique, with that reason. It could matter for data that arrives out of order.
+
+## Phase 4 live check: condition D (derivation cache) with real agents (2026-11-18)
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition B,D --seeds 1 --attempts 10 --split open --workers 4 --db data/real.duckdb --out data/runs --max-usd 1` (run dir `data/runs/20261118-115939-f20d`). LLM spend: $0.2240. B = cache only; D = cache + derivation. 1 seed, 100 attempts per condition. Agent REAL, data REAL.
+
+| metric | B | D |
+|---|---|---|
+| attempt success % | 100 | 100 |
+| queries / attempt | 1.34 | 1.35 |
+| reuse rate (cache hits + derived) | 51.9% | 60.6% |
+| derived rate | 0 | 8.3% |
+| scan rows (total) | 340,317,872 | 325,160,715 |
+| LLM input tokens / solved task | 91,171 | 91,719 |
+| LLM cost USD | 0.112 | 0.112 |
+| wall time (s) | 112.8 | 107.5 |
+
+Correctness: all 11 derived results in D's log were re-executed fresh against data/real.duckdb (ad-hoc check, same rules as engine-replay: names must match, floats rel 1e-9, order-insensitive without ORDER BY). 11 match, 0 mismatch.
+
+Reading:
+- Live agents confirm the replay: derivation answers about 8% of queries on top of exact caching (replay predicted about 10%), with no wrong answers and no change in accuracy.
+- The scan saving here is small (-4.5%) and within run-to-run noise: two B runs of the same setup scanned 412M and 340M rows. The derived queries were mostly cheap re-asks (smaller LIMIT, renamed columns).
+- LLM tokens and cost are unchanged, as expected: derivation saves database work only.
