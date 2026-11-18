@@ -30,8 +30,8 @@ from ukaidb.engine.scorecard import WARNING_HINTS
 from ukaidb.engine.session import Budget
 
 MODEL = "claude-haiku-5-5"
-TASK_ID = "O02"
-N_AGENTS = 4
+TASK_ID = "O10"  # converges on near-identical SQL in the logs, so reuse is visible
+N_AGENTS = 6
 RUNAWAY = (
     "SELECT count(*) AS n FROM range(1000000000) a, range(1000000000) b "
     "WHERE (a.range + b.range) % 1000003 = -1"

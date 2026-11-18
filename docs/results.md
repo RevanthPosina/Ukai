@@ -357,3 +357,11 @@ Command: `uv run python -m ukaidb.bench.overhead --runs data/runs/20261118-12404
 | warm (median of 5) | 228 | 5,552 ms | 7,260 ms | 7.5 / 9.5 / 10.7 ms | +30.8% |
 
 Reading: the engine adds about 7.5 ms per query warm. That is large relative to these fast DuckDB queries (about 24 ms each), and small next to agent time (each condition's 100 attempts took about 100 s with 4 workers, i.e. about 4 s per attempt; see the headline table's wall time). So "vs plain DuckDB" = condition A's numbers plus this overhead. An earlier measurement taken while paid runs were active (warm +7.3 ms median) agrees.
+
+## Phase 6 demo check (2026-11-18): REAL agents, ~$0.01
+
+`uv run ukai demo --lake data/lake --pace 0 --max-usd 0.10`, run twice with live Haiku agents in act 1:
+- Question O02, 4 agents: the agents wrote 4 different queries (date_trunc vs strftime, different filters), so there was 0 reuse ($0.0043).
+- Question O10, 6 agents: 2 executed, 2 cache_hit, 2 derived, all 6 answers correct ($0.0057).
+
+The demo's act 1 now uses O10 with 6 agents because its SQL converges and the reuse is visible. The on-screen tally always shows the actual counts. This is an illustration, not a measurement; the headline numbers above are the measurement.
