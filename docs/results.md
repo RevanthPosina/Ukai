@@ -42,3 +42,29 @@ Mean (stdev) over 3 seeds. How to read it:
 - Wall time differences are noise at this scale.
 
 Cost estimate for the real run: `uv run python -m ukaidb.bench estimate --agent claude --seeds 3 --conditions A,B --split all` gives `claude-haiku-5-5 ($0.1/$0.5): 7,488,000 in + 432,000 out tokens = $0.96` (assumes 8 turns/run, no prompt caching).
+
+## Phase 2 first real run (2026-11-18): REAL agent, local open-weight model
+
+Command: `uv run python -m ukaidb.bench run --agent ollama --model gemma4 --condition A,B --seeds 1 --split dev --workers 1 --db data/real.duckdb --out data/runs` (run dir `data/runs/20261117-235849-7f7a`, 25 min 23 s total, $0).
+Agent: REAL, `ollama:gemma4` at temperature 0, 1 worker, 1 seed (no variance estimate). Data: REAL. Same prompt, tools, row cap and turn limit as the Claude agent.
+
+| metric | A (no reuse) | B (cache + dedup) |
+|---|---|---|
+| tasks solved | 18 / 20 | 18 / 20 |
+| scan rows / task | 5,222,633 | 5,172,647 |
+| queries / task | 1.2 | 1.15 |
+| duplicate query % | 0 | 0 |
+| shape-duplicate % | 0 | 0 |
+| cache hit rate | 0 | 0 |
+| LLM input tokens / solved | 6,553 | 6,329 |
+| LLM output tokens / solved | 1,010 | 985 |
+| LLM turns / solved | 3.56 | 3.5 |
+| wall time (s) | 780 | 741 |
+| estimator error median / p90 | 0.789 / 9.18 | 0.783 / 9.18 |
+
+Failures (both conditions): T24 submitted a stringified list `"['07', 43652]"` (format error, right numbers); T26 counted the first day as an increase, which the question rules out (logic error).
+
+Reading:
+- Redundancy was NOT observed. The agent one-shots almost every task: about 1.2 queries per task, the schema comes from the get_schema tool, and it doesn't explore. Our 30 questions name exact columns, filters and rounding, so they invite one-shot SQL. That is a property of the task set as much as of the agent.
+- B vs A: no reuse happened, so B saved nothing. The 1% scan difference is T27 using one fewer query.
+- Wall time is dominated by the LLM (~37 s per task); DuckDB time is negligible.

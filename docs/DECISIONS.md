@@ -39,3 +39,4 @@ One line each: decision, why, date.
 - Tool results capped at 50 rows and wrapped as untrusted data, never merged into instructions. 2026-11-17
 - A scripted, seeded SIMULATED agent exercises the harness offline; its numbers never count toward the go/no-go. 2026-11-17
 - User chose build-only for Phase 2: no paid runs until they supply a key and say go. 2026-11-17
+- Local agent via Ollama (stdlib HTTP, no new dep), same system prompt/tools/row cap/max_turns as ClaudeAgent; temperature 0, so seeds only reorder tasks. Results labeled REAL (ollama:<model>) and reported apart from Claude. 2026-11-17
