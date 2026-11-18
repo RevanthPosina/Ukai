@@ -43,3 +43,9 @@ One line each: decision, why, date.
 - Phase 2 verdict revised to GO, re-scoped: reuse targets parallel-attempt (fan-out) workloads; pools and cost guardrails become co-equal pillars. Evidence: docs/results.md 10-attempt Haiku run. 2026-11-18
 - Derivation cache: rename/subset/LIMIT-prefix/reorder rule, verified offline (+10 pts hit rate, +9% rows saved, 0 wrong). Roll-up and filter subsumption deferred until the replay shows them worth the risk. 2026-11-18
 - Filter and roll-up derivation measured at 0 hits on the 10-attempt logs, so they are not built into the engine. Engine derivation = project rule only. Revisit (incl. date-aligned range filters) if a drill-down workload shows them. 2026-11-18
+
+## Phase 3 contracts
+
+- **Scorecard** (`engine/scorecard.py`): engine computes it for every successful `run()` in every condition (so warning rates are measurable in B too), logs it, and sets `QueryResult.scorecard`. Keys exactly: served_from (fresh|cache|dedup), rows_scanned, est_rows, budget_used_pct, result_rows, warnings, cost_rank (low <10% of referenced table rows, medium <50%, high). Never a correctness signal. Whether the agent sees it is a ToolBox flag (`scorecard=True`), which adds `truncated` and the tool-level `truncated_result` warning to its copy only. 2026-11-18
+- **Lint codes**: full_scan_large_table (no WHERE on a table >= 1M rows), cross_join (CROSS_PRODUCT in the plan), select_star (SELECT * without LIMIT on a table >= 1M rows), repeated_query (same fp_exact earlier in this session), truncated_result (tool-level). 2026-11-18
+- **Plan** gains `operators: tuple[str, ...]` (physical operator names) so lint stays backend-agnostic; `est_rows` is capped by LIMIT when only streaming operators (projection, filter, scan) sit between the limit and the scan. 2026-11-18
