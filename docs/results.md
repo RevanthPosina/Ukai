@@ -242,3 +242,15 @@ Command: `uv run python -m ukaidb.bench engine-replay --run data/runs/20261118-1
 | derived ok / tie / wrong | n/a | 13 / 0 / 0 |
 
 Scan rows are summed over executed queries only; derived queries scan nothing. Single seed, small sample: treat as a smoke measurement, not an efficiency claim.
+
+## Phase 4b: sorted layout (2026-11-18, offline, $0, REAL logged SQL)
+
+Command: `uv run python -m ukaidb.bench.layout --runs data/runs/20261118-104314-69bb data/runs/20261117-235849-7f7a data/runs/20261118-094808-8fd8 data/runs/20261118-102057-f2d8 --repeats 5`. Builds data/layout_sorted.duckdb (taxi ordered by pickup_at, hits by eventtime) and times all 110 distinct successful SQL statements from those runs' condition-A logs on both databases (median of 5 after a warm-up).
+
+| query group | n | original total | sorted total | change | median per-query ratio |
+|---|---|---|---|---|---|
+| all | 110 | 2,885 ms | 2,865 ms | -0.7% | 0.99 |
+| taxi with a pickup_at filter | 60 | 1,970 ms | 1,919 ms | -2.6% | 0.98 |
+| other | 50 | 915 ms | 946 ms | +3.4% | 1.00 |
+
+Reading: no meaningful gain. The source table is already nearly time-ordered (corr(rowid, epoch(pickup_at)) = 0.956), because it was loaded one month file at a time, so DuckDB's zonemaps already prune time filters. Dropped as a Phase 4 technique, with that reason. It could matter for data that arrives out of order.
