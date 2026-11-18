@@ -1,0 +1,464 @@
+"""Benchmark harness: run agents against AgentEngine under conditions A (no cache) and B
+(cache + single-flight), then report metrics from the query logs.
+
+Layout: <out>/<run_id>/meta.json and <out>/<run_id>/<cond>/seed<k>/{query_log.jsonl,
+results/, records.jsonl, seed.json}. Everything the report needs is read back from disk.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+import statistics
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from ukaidb.agents.claude_agent import PRICES, SpendMeter, cost_usd
+from ukaidb.agents.tools import ToolBox
+from ukaidb.engine.api import AgentEngine
+from ukaidb.engine.session import Budget
+
+BENCH_DIR = Path(__file__).parent
+TASKS_PATH = BENCH_DIR / "tasks.json"
+
+# cost-estimate assumptions (no API calls are made to produce an estimate)
+EST_TURNS = 8
+EST_IN_BASE = 2500
+EST_IN_PER_TURN = 600
+EST_OUT_PER_TURN = 300
+
+EngineFactory = Callable[[Path, bool], AgentEngine]  # (state_dir, cache_enabled)
+CheckFn = Callable[[dict, Any], Any]  # -> object with .correct, .reason
+
+
+# ---------- tasks ----------
+
+
+def load_tasks(path: str | Path | None = None) -> list[dict]:
+    return json.loads(Path(path or TASKS_PATH).read_text())
+
+
+def select_tasks(tasks: list[dict], split: str, max_tasks: int | None = None) -> list[dict]:
+    out = [t for t in tasks if split == "all" or t["split"] == split]
+    return out[:max_tasks] if max_tasks else out
+
+
+# ---------- cost estimate ----------
+
+
+def estimate_cost(
+    model: str, n_tasks: int, seeds: int, n_conditions: int
+) -> dict[str, float | int | str]:
+    in_tok = sum(EST_IN_BASE + EST_IN_PER_TURN * t for t in range(1, EST_TURNS + 1))
+    out_tok = EST_OUT_PER_TURN * EST_TURNS
+    runs = n_tasks * seeds * n_conditions
+    return {
+        "model": model,
+        "agent_runs": runs,
+        "input_tokens": in_tok * runs,
+        "output_tokens": out_tok * runs,
+        "usd": cost_usd(model, in_tok * runs, out_tok * runs),
+    }
+
+
+def estimate_text(n_tasks: int, seeds: int, conditions: list[str], model: str | None) -> str:
+    models = [model] if model else sorted(PRICES)
+    lines = [
+        "Cost estimate (no API calls made).",
+        f"Assumptions per agent run: {EST_TURNS} turns; input tokens per turn = "
+        f"{EST_IN_BASE} + {EST_IN_PER_TURN}*turn; output {EST_OUT_PER_TURN} tokens per turn; "
+        "no prompt caching; list prices below ($ per million tokens in/out).",
+        f"Runs = {n_tasks} tasks x {seeds} seeds x {len(conditions)} conditions "
+        f"({','.join(conditions)}) = {n_tasks * seeds * len(conditions)}.",
+    ]
+    for m in models:
+        e = estimate_cost(m, n_tasks, seeds, len(conditions))
+        pin, pout = PRICES[m]
+        lines.append(
+            f"  {m} (${pin}/${pout}): {e['input_tokens']:,} in + {e['output_tokens']:,} out "
+            f"tokens = ${e['usd']:.2f}"
+        )
+    return "\n".join(lines)
+
+
+# ---------- running ----------
+
+
+@dataclass
+class TaskRecord:
+    task_id: str
+    seed: int
+    condition: str
+    agent_id: str
+    answer: Any
+    submitted: bool
+    stop: str
+    turns: int
+    input_tokens: int
+    output_tokens: int
+    queries: int
+    error: str | None
+    wall_s: float
+    skipped: bool = False
+
+
+def _call_solve(agent: Any, task: dict, toolbox: ToolBox) -> Any:
+    kw = {"task": task} if getattr(agent, "simulated", False) else {}
+    return agent.solve(task["question"], toolbox, task["id"], **kw)
+
+
+def run_seed(
+    tasks: list[dict],
+    engine: AgentEngine,
+    agent_factory: Callable[[], Any],
+    *,
+    condition: str,
+    seed: int,
+    workers: int,
+    seed_dir: Path,
+    meter: SpendMeter | None = None,
+    row_cap: int = 50,
+    max_wall_ms: int | None = None,
+) -> list[TaskRecord]:
+    """Run all tasks for one seed on one shared engine with `workers` threads."""
+    order = list(tasks)
+    random.Random(seed).shuffle(order)  # same order for A and B at a given seed
+    records: list[TaskRecord] = []
+    mu = threading.Lock()
+
+    def work(task: dict) -> None:
+        agent_id = f"{condition}-s{seed}-{task['id']}"
+        if meter is not None and meter.exceeded:
+            rec = TaskRecord(
+                task["id"],
+                seed,
+                condition,
+                agent_id,
+                None,
+                False,
+                "budget",
+                0,
+                0,
+                0,
+                0,
+                "skipped: spend cap reached",
+                0.0,
+                skipped=True,
+            )
+        else:
+            t0 = time.perf_counter()
+            session = engine.session(agent_id, budget=Budget(max_wall_ms=max_wall_ms))
+            try:
+                tb = ToolBox(engine, session, row_cap=row_cap, task_id=task["id"])
+                r = _call_solve(agent_factory(), task, tb)
+                rec = TaskRecord(
+                    task["id"],
+                    seed,
+                    condition,
+                    agent_id,
+                    r.answer,
+                    r.submitted,
+                    r.stop,
+                    r.turns,
+                    r.input_tokens,
+                    r.output_tokens,
+                    r.queries,
+                    r.error,
+                    time.perf_counter() - t0,
+                )
+            except Exception as e:
+                rec = TaskRecord(
+                    task["id"],
+                    seed,
+                    condition,
+                    agent_id,
+                    None,
+                    False,
+                    "error",
+                    0,
+                    0,
+                    0,
+                    0,
+                    f"{type(e).__name__}: {e}",
+                    time.perf_counter() - t0,
+                )
+            finally:
+                engine.close_session(session)
+        with mu:
+            records.append(rec)
+
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        list(ex.map(work, order))
+    wall = time.perf_counter() - t0
+    seed_dir.mkdir(parents=True, exist_ok=True)
+    with open(seed_dir / "records.jsonl", "w") as f:
+        for r in sorted(records, key=lambda r: r.task_id):
+            f.write(json.dumps(asdict(r), default=str) + "\n")
+    (seed_dir / "seed.json").write_text(json.dumps({"wall_s": wall, "tasks": len(tasks)}))
+    return records
+
+
+def run_benchmark(
+    tasks: list[dict],
+    *,
+    agent_kind: str,
+    model: str | None,
+    conditions: Iterable[str],
+    seeds: int,
+    workers: int,
+    out_dir: str | Path,
+    engine_factory: EngineFactory,
+    agent_factory: Callable[[int], Callable[[], Any]],
+    run_id: str | None = None,
+    meter: SpendMeter | None = None,
+    row_cap: int = 50,
+    max_wall_ms: int | None = None,
+    extra_meta: dict | None = None,
+) -> Path:
+    conditions = list(conditions)
+    run_id = run_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+    run_dir = Path(out_dir) / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "run_id": run_id,
+        "agent": agent_kind,
+        "model": model,
+        "simulated": agent_kind != "claude",
+        "conditions": conditions,
+        "seeds": seeds,
+        "workers": workers,
+        "task_ids": [t["id"] for t in tasks],
+        "max_wall_ms": max_wall_ms,
+        "created": time.time(),
+        **(extra_meta or {}),
+    }
+    (run_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    for cond in conditions:
+        for k in range(seeds):
+            seed_dir = run_dir / cond / f"seed{k}"
+            seed_dir.mkdir(parents=True, exist_ok=True)
+            engine = engine_factory(seed_dir, cond == "B")
+            try:
+                run_seed(
+                    tasks,
+                    engine,
+                    agent_factory(k),
+                    condition=cond,
+                    seed=k,
+                    workers=workers,
+                    seed_dir=seed_dir,
+                    meter=meter,
+                    row_cap=row_cap,
+                    max_wall_ms=max_wall_ms,
+                )
+            finally:
+                engine.close()
+    if meter is not None:
+        meta["spent_usd"] = meter.spent
+        (run_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    return run_dir
+
+
+# ---------- report ----------
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    rows = []
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return rows
+
+
+def _pct(sorted_vals: list[float], q: float) -> float | None:
+    if not sorted_vals:
+        return None
+    return sorted_vals[max(0, math.ceil(q * len(sorted_vals)) - 1)]
+
+
+def _dup_pct(rows: list[dict], key: str) -> float | None:
+    seen: set[str] = set()
+    n = dup = 0
+    for r in rows:
+        v = r.get(key)
+        if v is None:
+            continue
+        n += 1
+        if v in seen:
+            dup += 1
+        seen.add(v)
+    return 100.0 * dup / n if n else None
+
+
+def seed_metrics(
+    seed_dir: Path, tasks_by_id: dict[str, dict], check: CheckFn, model: str | None
+) -> dict[str, Any]:
+    log = _read_jsonl(seed_dir / "query_log.jsonl")
+    recs = _read_jsonl(seed_dir / "records.jsonl")
+    info_path = seed_dir / "seed.json"
+    info = json.loads(info_path.read_text()) if info_path.exists() else {}
+    attempted = [r for r in recs if not r["skipped"]]
+    verdicts: dict[str, dict] = {}
+    for r in attempted:
+        ok, why = False, "no answer submitted"
+        if r["submitted"]:
+            try:
+                res = check(tasks_by_id[r["task_id"]], r["answer"])
+                ok, why = bool(res.correct), str(res.reason)
+            except Exception as e:  # a malformed answer is wrong, not a crash
+                ok, why = False, f"checker error: {type(e).__name__}: {e}"
+        verdicts[r["task_id"]] = {"correct": ok, "reason": why}
+    solved = sum(v["correct"] for v in verdicts.values())
+    n_att = len(attempted)
+    executed = [r for r in log if r.get("outcome") == "executed"]
+    scan = sum(r.get("actual_scan_rows") or 0 for r in executed)
+    ok_rows = [r for r in log if r.get("outcome") in ("executed", "cache_hit", "deduped")]
+    reused = sum(r["outcome"] in ("cache_hit", "deduped") for r in ok_rows)
+    errs = sorted(
+        abs(r["est_scan_rows"] - r["actual_scan_rows"]) / max(r["actual_scan_rows"], 1)
+        for r in executed
+        if r.get("est_scan_rows") is not None and r.get("actual_scan_rows") is not None
+    )
+    tin = sum(r["input_tokens"] for r in attempted)
+    tout = sum(r["output_tokens"] for r in attempted)
+    turns = sum(r["turns"] for r in attempted)
+    llm = model is not None
+    m: dict[str, Any] = {
+        "tasks_solved": solved,
+        "tasks_attempted": n_att,
+        "solve_rate": solved / n_att if n_att else None,
+        "scan_rows_total": scan,
+        "scan_rows_per_task": scan / n_att if n_att else None,
+        "queries_per_task": len(log) / n_att if n_att else None,
+        "duplicate_query_pct": _dup_pct(log, "fp_exact"),
+        "shape_duplicate_pct": _dup_pct(log, "fp_shape"),
+        "cache_hit_rate": reused / len(ok_rows) if ok_rows else None,
+        "wall_s": info.get("wall_s"),
+        "est_error_median": statistics.median(errs) if errs else None,
+        "est_error_p90": _pct(errs, 0.9),
+    }
+    if llm:
+        m.update(
+            llm_input_tokens=tin,
+            llm_output_tokens=tout,
+            llm_input_tokens_per_solved=tin / solved if solved else None,
+            llm_output_tokens_per_solved=tout / solved if solved else None,
+            llm_turns_per_solved=turns / solved if solved else None,
+            llm_cost_usd=cost_usd(model, tin, tout) if model in PRICES else None,
+        )
+    m["per_task"] = verdicts
+    return m
+
+
+def _agg(per_seed: list[dict]) -> tuple[dict, dict]:
+    mean: dict[str, float | None] = {}
+    sd: dict[str, float | None] = {}
+    for k in per_seed[0]:
+        if k == "per_task":
+            continue
+        vals = [s[k] for s in per_seed if s.get(k) is not None]
+        mean[k] = statistics.fmean(vals) if vals else None
+        sd[k] = statistics.stdev(vals) if len(vals) > 1 else (0.0 if vals else None)
+    return mean, sd
+
+
+def default_check(task: dict, submitted: Any) -> Any:
+    from ukaidb.bench import checker  # owned by the datasets/tasks module
+
+    return checker.check(task, submitted)
+
+
+def build_report(
+    run_dir: str | Path,
+    tasks: list[dict] | None = None,
+    check: CheckFn | None = None,
+) -> dict[str, Any]:
+    run_dir = Path(run_dir)
+    meta = json.loads((run_dir / "meta.json").read_text())
+    tasks = tasks if tasks is not None else load_tasks()
+    by_id = {t["id"]: t for t in tasks}
+    check = check or default_check
+    model = meta.get("model") if meta["agent"] == "claude" else None
+    label = f"REAL ({model})" if meta["agent"] == "claude" else "SIMULATED"
+    conds: dict[str, Any] = {}
+    for cond in meta["conditions"]:
+        dirs = sorted((run_dir / cond).glob("seed*"), key=lambda p: int(p.name[4:]))
+        per_seed = [seed_metrics(d, by_id, check, model) for d in dirs]
+        if not per_seed:
+            continue
+        mean, sd = _agg(per_seed)
+        conds[cond] = {"seeds": len(per_seed), "mean": mean, "stdev": sd, "per_seed": per_seed}
+    report = {
+        "run_id": meta["run_id"],
+        "agent": meta["agent"],
+        "label": label,
+        "model": model,
+        "spent_usd": meta.get("spent_usd"),
+        "conditions": conds,
+    }
+    (run_dir / "report.json").write_text(json.dumps(report, indent=2))
+    return report
+
+
+_ROWS = [
+    ("tasks_solved", "tasks solved"),
+    ("tasks_attempted", "tasks attempted"),
+    ("scan_rows_total", "scan rows (total)"),
+    ("scan_rows_per_task", "scan rows / task"),
+    ("queries_per_task", "queries / task"),
+    ("duplicate_query_pct", "duplicate query %"),
+    ("shape_duplicate_pct", "shape-duplicate %"),
+    ("cache_hit_rate", "cache hit rate"),
+    ("llm_input_tokens_per_solved", "LLM input tokens / solved"),
+    ("llm_output_tokens_per_solved", "LLM output tokens / solved"),
+    ("llm_turns_per_solved", "LLM turns / solved"),
+    ("llm_cost_usd", "LLM cost USD"),
+    ("wall_s", "wall time (s)"),
+    ("est_error_median", "estimator error median"),
+    ("est_error_p90", "estimator error p90"),
+]
+
+
+def _fmt(v: float | None) -> str:
+    if v is None:
+        return "n/a"
+    if abs(v) >= 1000:
+        return f"{v:,.0f}"
+    return f"{v:.3f}".rstrip("0").rstrip(".") if v != int(v) else f"{int(v)}"
+
+
+def format_report(report: dict[str, Any]) -> str:
+    conds = report["conditions"]
+    names = list(conds)
+    out = [
+        f"# Bench report {report['run_id']}",
+        "",
+        f"Agent: {report['agent']} | {report['label']}",
+        "Values are mean (stdev) across seeds; "
+        + ", ".join(f"{c}: {conds[c]['seeds']} seeds" for c in names)
+        + ".",
+        "",
+        "| metric | " + " | ".join(names) + " |",
+        "|---|" + "---|" * len(names),
+    ]
+    for key, label in _ROWS:
+        if not any(conds[c]["mean"].get(key) is not None for c in names) and key.startswith("llm"):
+            continue
+        cells = [
+            f"{_fmt(conds[c]['mean'].get(key))} ({_fmt(conds[c]['stdev'].get(key))})" for c in names
+        ]
+        out.append(f"| {label} | " + " | ".join(cells) + " |")
+    if report.get("spent_usd") is not None:
+        out += ["", f"LLM spend: ${report['spent_usd']:.4f}"]
+    return "\n".join(out)
