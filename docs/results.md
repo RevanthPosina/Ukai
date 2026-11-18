@@ -311,7 +311,7 @@ Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (claude-haik
 | attempt | turns | $ | tools used | outcome | transcript |
 |---|---|---|---|---|---|
 | 1 | 11 | 0.0105 | 8 of 9 (no merge_pool) | Agent discarded the cleanup pool instead of the scratch pool, so there was nothing to merge; it reported its own mistake. Main stayed unchanged (115,895 negative trips), so pool isolation contained the error. | docs/mcp_session_attempt1.md |
-| 2 | 12 | 0.0112 | 9 of 9 | Cleanup merged: main went from 115,895 negative-fare trips to 0; diff showed 115,895 removed, 0 added. | docs/mcp_session.md |
+| 2 | 12 | 0.0112 | 9 of 9 | Cleanup merged: main went from 115,895 negative-fare trips to 0; diff showed 115,895 removed, 0 added. | docs/mcp_session_9tools.md |
 
 Both attempts are reported; attempt 2 was a plain re-run with no prompt changes.
 
@@ -365,3 +365,16 @@ Reading: the engine adds about 7.5 ms per query warm. That is large relative to 
 - Question O10, 6 agents: 2 executed, 2 cache_hit, 2 derived, all 6 answers correct ($0.0057).
 
 The demo's act 1 now uses O10 with 6 agents because its SQL converges and the reuse is visible. The on-screen tally always shows the actual counts. This is an illustration, not a measurement; the headline numbers above are the measurement.
+
+## Phase 7 provenance graph (2026-11-18)
+
+### Scale (offline, $0)
+Command: `uv run python -m ukaidb.bench.provenance_scale --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6`. One graph per condition/seed log (18 logs, 2,214 query rows in all, 110-139 rows per log), built from the query log alone, since these runs predate the event log. Worst case across the 18 logs: graph build 0.3-0.4 ms median, lineage 0.0023 ms median (p99 0.013 ms), impact-style traversal 0.047 ms median (p99 0.072 ms). These graphs are small (about 130 queries each); larger logs were not measured.
+
+### Live MCP sessions with explain_result (REAL model, about $0.01 each)
+Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (the task now has a 10th step: explain the step-3 result after the merge).
+
+| run | lake state | tools | outcome | transcript |
+|---|---|---|---|---|
+| 1 ($0.0093) | already cleaned by the earlier 9-tool session | 10 of 10 | Delete and merge changed 0 rows; explain_result correctly reported the step-3 result still current (why_invalidated empty). | docs/mcp_session_clean_lake.md |
+| 2 ($0.0097) | rebuilt fresh with `ukai lake init --force` | 10 of 10 | Main went from 115,895 negative trips to 0; explain_result reported the step-3 result stale, invalidated by the merge event, with lineage back to the original load event. | docs/mcp_session.md |

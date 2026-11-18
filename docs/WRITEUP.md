@@ -61,6 +61,16 @@ On held-out tasks it made no difference: 95% vs 94% accuracy (p = 0.76) and slig
 
 Through the MCP server, Claude Haiku cleaned 115,895 negative-fare trips in a pool, checked the diff and merged it, using all nine tools. In its first attempt it discarded the wrong pool and reported its own mistake. Main stayed untouched, which is exactly the property pools are for.
 
+## Finding 6: answers that can explain themselves
+
+Once agents share caches and branches, "is this answer still true?" becomes a real question. UkaiDB keeps a second append-only log of every write: loads, appends, and every pool create, write, merge, rebase and discard, with snapshot tokens before and after. Together with the query log, which records which result was served from which source and which snapshots it read, that forms a provenance graph (query-level, not tuple-level):
+
+- `lineage` follows a cached or derived answer back to the query that actually ran and the writes behind its data.
+- `impact` lists every answer a merge made stale, including answers served from a stale cache entry. Pool queries are marked "pinned", stale by design.
+- `why` names the write that invalidated a cached result.
+
+It is all rebuilt from the two logs. An independent recursive SQL query over the exported Parquet graph gives the same answers. In a live MCP session, after merging its cleanup, Claude asked why its earlier count was out of date, and the tool named the merge event.
+
 ## Things that didn't work, briefly
 
 - Sorting the taxi table by time: -0.7% wall time. The data was already 0.956 time-correlated, so DuckDB's zonemaps were doing the job.

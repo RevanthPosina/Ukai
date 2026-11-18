@@ -5,7 +5,8 @@ An agent-aware control layer over an embedded columnar engine (DuckDB, with Duck
 1. **Reuses work across agents:** an exact-result cache, single-flight dedup of identical in-flight queries, and *derivation* (answering a query from a cached broader result).
 2. **Bounds cost:** a pre-execution estimate, admission against per-session budgets and per-agent quotas, a wall-time kill that only touches the offending session, and structured errors with hints.
 3. **Gives agents private branches ("pools"):** each pool is pinned to the snapshot it was created from and supports append, delete, update, diff, merge (with conflict detection), rebase, nesting and cross-pool compare. Creating one is metadata-only.
-4. **Speaks MCP:** nine tools, so Claude (or any MCP client) can use all of the above.
+4. **Speaks MCP:** ten tools, so Claude (or any MCP client) can use all of the above.
+5. **Explains its answers:** a provenance graph over the query log and a write-event log answers where an answer came from, what a merge or append made stale, and why a cached result was invalidated (`ukai lineage`, `ukai impact`, `ukai why`, the `explain_result` tool, Parquet export).
 
 The name comes from *ukai*, Japanese cormorant fishing: trained birds on a leash fetch exactly what is needed. Agents are the cormorants and budgets are the leash.
 
@@ -25,7 +26,8 @@ All numbers come from [docs/results.md](docs/results.md), which lists the exact 
 
 - **Engine overhead** vs plain DuckDB: +7.5 ms per query warm (median), +16 ms cold.
 - **Branching** on 9.55M rows: create a pool in 57 ms with 0 bytes of data written. Reads take 28 ms on main, 48 ms in a pool and 304 ms eight pools deep; read time is flat with 100 live pools.
-- **MCP:** in a live session, Claude Haiku used all 9 tools to clean data in a pool and merge it ([transcript](docs/mcp_session.md)). In the first attempt it discarded the wrong pool, and main stayed untouched ([transcript](docs/mcp_session_attempt1.md)).
+- **Provenance:** after a live agent merged a cleanup, `explain_result` reported its earlier count as stale, named the merge event, and traced it back to the original load ([transcript](docs/mcp_session.md)).
+- **MCP:** in a live session, Claude Haiku used all 9 tools to clean data in a pool and merge it ([transcript](docs/mcp_session_9tools.md)). In the first attempt it discarded the wrong pool, and main stayed untouched ([transcript](docs/mcp_session_attempt1.md)).
 
 ### What did not work (also measured)
 
