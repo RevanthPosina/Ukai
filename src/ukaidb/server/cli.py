@@ -1,0 +1,221 @@
+"""Command line front end for AgentEngine. Stdlib argparse only."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from ukaidb import _name
+from ukaidb.engine.errors import UkaiError
+
+DEFAULT_DB = "data/ukai.duckdb"
+
+
+def _common() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--db", default=DEFAULT_DB, help="DuckDB file (default: %(default)s)")
+    p.add_argument(
+        "--state", default=_name.STATE_DIR_DEFAULT, help="state dir (default: %(default)s)"
+    )
+    return p
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = _common()
+    ap = argparse.ArgumentParser(
+        prog=_name.CLI, description=f"{_name.PRODUCT}: agent-aware query control layer"
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("init", parents=[common], help="load synthetic tables")
+    p.add_argument("--synthetic", type=int, required=True, metavar="N", help="rows in trips")
+    p.add_argument("--seed", type=int, default=0)
+
+    p = sub.add_parser("run", parents=[common], help="run a query")
+    p.add_argument("sql")
+    p.add_argument("--agent", default="cli", metavar="ID")
+    p.add_argument("--max-scan-rows", type=int, default=None)
+    p.add_argument("--max-wall-ms", type=int, default=None)
+    p.add_argument("--max-rows", type=int, default=None)
+    p.add_argument("--idempotency-key", default=None, metavar="K")
+    p.add_argument("--task", default=None, metavar="T")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("explain", parents=[common], help="estimate a query without running it")
+    p.add_argument("sql")
+    p.add_argument("--agent", default="cli", metavar="ID")
+
+    p = sub.add_parser("log", parents=[common], help="show the query log")
+    p.add_argument("--tail", type=int, default=20, metavar="N")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("pool", help="manage pools")
+    psub = p.add_subparsers(dest="pool_cmd", required=True)
+    q = psub.add_parser("create", parents=[common])
+    q.add_argument("name")
+    q = psub.add_parser("discard", parents=[common])
+    q.add_argument("id")
+    psub.add_parser("list", parents=[common])
+    return ap
+
+
+def _make_engine(args: argparse.Namespace):
+    from ukaidb.backend.duckdb import DuckDBBackend
+    from ukaidb.engine.api import AgentEngine
+
+    db = Path(args.db)
+    db.parent.mkdir(parents=True, exist_ok=True)
+    return AgentEngine(DuckDBBackend(str(db)), state_dir=args.state)
+
+
+def _dump(obj: Any) -> str:
+    return json.dumps(obj, default=str)
+
+
+def _cell(v: Any) -> str:
+    return "NULL" if v is None else str(v)
+
+
+def _text_table(columns: list[str], rows: list[dict]) -> str:
+    body = [[_cell(r.get(c)) for c in columns] for r in rows]
+    widths = [max([len(c)] + [len(r[i]) for r in body]) for i, c in enumerate(columns)]
+    lines = ["  ".join(c.ljust(w) for c, w in zip(columns, widths, strict=True)).rstrip()]
+    lines.append("  ".join("-" * w for w in widths))
+    for r in body:
+        lines.append("  ".join(v.ljust(w) for v, w in zip(r, widths, strict=True)).rstrip())
+    return "\n".join(lines)
+
+
+def _cmd_init(engine, args) -> int:
+    from ukaidb.bench.synthetic import make_big, make_trips
+
+    engine.load_table("trips", make_trips(args.synthetic, args.seed))
+    engine.load_table("big", make_big(1_000_000))
+    print(
+        f"initialized {args.db}: trips={args.synthetic} rows (seed {args.seed}), "
+        "big=1000000 rows (synthetic data)"
+    )
+    return 0
+
+
+def _cmd_run(engine, args) -> int:
+    from ukaidb.engine.session import Budget
+
+    budget = Budget(
+        max_scan_rows=args.max_scan_rows,
+        max_wall_ms=args.max_wall_ms,
+        max_rows_returned=args.max_rows,
+    )
+    session = engine.session(args.agent, budget=budget)
+    try:
+        res = engine.run(session, args.sql, idempotency_key=args.idempotency_key, task_id=args.task)
+    finally:
+        engine.close_session(session)
+    columns = list(res.table.column_names)
+    rows = res.table.to_pylist()
+    if args.json:
+        prov = res.provenance
+        print(
+            _dump(
+                {
+                    "outcome": res.outcome,
+                    "rows": rows,
+                    "columns": columns,
+                    "provenance": {
+                        "query_id": prov.query_id,
+                        "fp_exact": prov.fp_exact,
+                        "snapshot_ids": prov.snapshot_ids,
+                        "pool_id": prov.pool_id,
+                    },
+                    "est_scan_rows": res.est_scan_rows,
+                    "actual_scan_rows": res.actual_scan_rows,
+                    "duration_ms": res.duration_ms,
+                    "replay_of": res.replay_of,
+                }
+            )
+        )
+    else:
+        print(_text_table(columns, rows))
+        print(
+            f"-- {res.outcome}; rows={len(rows)} est_scan_rows={res.est_scan_rows} "
+            f"actual_scan_rows={res.actual_scan_rows} {res.duration_ms:.1f} ms"
+        )
+    return 0
+
+
+def _cmd_explain(engine, args) -> int:
+    session = engine.session(args.agent)
+    try:
+        est = engine.estimate(session, args.sql)
+    finally:
+        engine.close_session(session)
+    print(_dump(est))
+    return 0
+
+
+def _cmd_log(engine, args) -> int:
+    rows = engine.read_log()
+    n = max(args.tail, 0)
+    rows = rows[-n:] if n else []
+    for r in rows:
+        if args.json:
+            print(_dump(r))
+        else:
+            sql = " ".join(str(r.get("sql") or "").split())
+            if len(sql) > 60:
+                sql = sql[:57] + "..."
+            print(
+                f"{r.get('ts')} {r.get('outcome')} {r.get('agent_id')} {r.get('fp_exact')} "
+                f"est={r.get('est_scan_rows')} actual={r.get('actual_scan_rows')} {sql}"
+            )
+    return 0
+
+
+def _cmd_pool(engine, args) -> int:
+    if args.pool_cmd == "create":
+        print(engine.create_pool(args.name))
+    elif args.pool_cmd == "discard":
+        engine.discard_pool(args.id)
+        print(f"discarded {args.id}")
+    else:
+        for pid in engine.backend.pools():
+            print(pid)
+    return 0
+
+
+_HANDLERS = {
+    "init": _cmd_init,
+    "run": _cmd_run,
+    "explain": _cmd_explain,
+    "log": _cmd_log,
+    "pool": _cmd_pool,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    as_json = bool(getattr(args, "json", False)) or args.cmd == "explain"
+    engine = None
+    try:
+        engine = _make_engine(args)
+        return _HANDLERS[args.cmd](engine, args)
+    except UkaiError as e:
+        if as_json:
+            print(_dump({"error": e.to_dict()}))
+        else:
+            hint = f" (hint: {e.hint})" if e.hint else ""
+            print(f"error {e.code}: {e.message}{hint}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    finally:
+        if engine is not None:
+            engine.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
