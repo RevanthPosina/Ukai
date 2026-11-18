@@ -314,3 +314,46 @@ Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (claude-haik
 | 2 | 12 | 0.0112 | 9 of 9 | Cleanup merged: main went from 115,895 negative-fare trips to 0; diff showed 115,895 removed, 0 added. | docs/mcp_session.md |
 
 Both attempts are reported; attempt 2 was a plain re-run with no prompt changes.
+
+## Phase 6 headline: A vs B vs D, 3 seeds (2026-11-18): REAL agent, REAL data
+
+Commands (run back to back):
+- `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition A,B,D --seeds 3 --attempts 10 --split open --workers 4 --db data/real.duckdb --out data/runs --max-usd 1.25` (run dir `data/runs/20261118-124041-92b5`, LLM spend $1.0214)
+- the same with `--split heldout` (run dir `data/runs/20261118-125630-2ca6`, LLM spend $0.9358)
+
+A = AgentEngine with no reuse; B = exact-result cache + single-flight; D = B + derivation. Claude Haiku, 10 independent attempts per task, 4 concurrent agents per engine, 3 seeds. Values are mean (stdev across seeds); 100 attempts per condition per seed.
+
+| split | metric | A | B | D |
+|---|---|---|---|---|
+| open | attempt success % | 100 (0) | 100 (0) | 100 (0) |
+| open | scan rows / attempt | 6,745,748 (105,192) | 3,963,566 (227,139) | 2,917,752 (406,054) |
+| open | reuse rate (hits + derived) | 0 | 50.7% (0.6) | 60.4% (1.3) |
+| open | derived rate | 0 | 0 | 7.3% (1.7) |
+| open | LLM $ per seed | 0.111 (0.002) | 0.115 (0.003) | 0.114 (0.001) |
+| heldout | attempt success % | 94.7 (1.2) | 96.3 (2.1) | 95.7 (1.2) |
+| heldout | scan rows / attempt | 7,359,097 (133,938) | 4,296,505 (430,782) | 3,154,919 (765,490) |
+| heldout | reuse rate (hits + derived) | 0 | 62.5% (3.2) | 70.0% (4.9) |
+| heldout | derived rate | 0 | 0 | 7.4% (3.5) |
+| heldout | LLM $ per seed | 0.104 (0.001) | 0.105 (0.001) | 0.104 (0.001) |
+
+Scan rows vs A: open B -41.2%, D -56.7%; heldout B -41.6%, D -57.1%.
+Duplicate query % (agent behaviour, all conditions): 51-55% open, 63-65% heldout.
+
+Correctness of derivation: all 54 derived results across the 6 D seed-runs were re-executed fresh against data/real.duckdb (names must match, floats rel 1e-9, order-insensitive without ORDER BY): 54 match, 0 mismatch.
+
+Reading:
+- With parallel attempts, reuse removes about 41% of scanned rows, and derivation brings that to about 57%, consistently across both splits and 3 seeds. Accuracy is unchanged within seed noise.
+- D's extra saving over B (about 26% fewer rows) is larger than its 7% derived rate suggests: derived results are cached under their own keys and serve later exact hits too. The stdev is wide (D ±0.4-0.8M rows per attempt), so treat the D-vs-B gap as roughly 1.3x, not a precise figure.
+- LLM tokens, turns and $ are flat across A/B/D: reuse saves database work, not agent work.
+- Scope: one model, 20 tasks, 10-attempt fan-out. With 1 attempt per task (Phase 2) duplicates were 0% and reuse saved nothing.
+
+## Phase 6 engine overhead vs plain DuckDB (2026-11-18, offline, $0, idle machine)
+
+Command: `uv run python -m ukaidb.bench.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Each of the 228 distinct agent SQL statements from the A logs is run through raw DuckDB and through AgentEngine with reuse off (safety check, fingerprint, explain, admission, profiling, logging).
+
+| phase | queries | raw total | engine total | added per query: median / p90 / max | relative |
+|---|---|---|---|---|---|
+| cold (fresh connection) | 228 | 6,312 ms | 10,121 ms | 16.3 / 20.4 / 51.2 ms | +60.3% |
+| warm (median of 5) | 228 | 5,552 ms | 7,260 ms | 7.5 / 9.5 / 10.7 ms | +30.8% |
+
+Reading: the engine adds about 7.5 ms per query warm. That is large relative to these fast DuckDB queries (about 24 ms each), and negligible next to an agent's LLM turn (about 3 s). So "vs plain DuckDB" = condition A's numbers plus this overhead. An earlier measurement taken while paid runs were active (warm +7.3 ms median) agrees.
