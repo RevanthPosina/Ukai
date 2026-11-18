@@ -27,3 +27,7 @@ One line each: decision, why, date.
 - Log = JSONL + Arrow IPC result files under the state dir; simple, append-only, readable by DuckDB later. 2026-11-17
 - Pools (Phase 1): DuckDB schema `pool_<id>` with views `T = main.T UNION ALL pool_<id>.__delta_T`; pool sessions set search_path on their own cursor. Phase 5 replaces with Iceberg. 2026-11-17
 - No pytest-timeout (new dep); tests bound waits with thread joins. 2026-11-17
+- `Backend.explain` takes `params` so parameterized queries get a real estimate and admission. 2026-11-17
+- `cache_enabled=False` also disables single-flight dedup, so condition A is plain execution with no reuse. 2026-11-17
+- Killed runs debit the agent bucket by their estimate (they consumed work); rejected runs debit nothing. 2026-11-17
+- Leaders whose snapshots changed mid-execute share no result; followers retry once. 2026-11-17

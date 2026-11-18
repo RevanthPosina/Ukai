@@ -9,7 +9,8 @@ QUERIES = [
     "SELECT day, avg(miles) AS m FROM trips WHERE city IN ('sf', 'nyc') GROUP BY day ORDER BY day",
     "SELECT id, fare FROM trips ORDER BY fare DESC, id LIMIT 7",
     "SELECT max(id) AS mx, min(id) AS mn FROM trips",
-    "WITH c AS (SELECT city, fare FROM trips WHERE day < 10) SELECT city, max(fare) AS m FROM c GROUP BY city ORDER BY city",
+    "WITH c AS (SELECT city, fare FROM trips WHERE day < 10) "
+    "SELECT city, max(fare) AS m FROM c GROUP BY city ORDER BY city",
 ]
 
 

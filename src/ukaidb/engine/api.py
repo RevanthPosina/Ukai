@@ -18,13 +18,81 @@ Errors raise UkaiError (with query_id set) after being logged.
 
 from __future__ import annotations
 
+import json
+import re
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 
-from ukaidb.backend.base import Backend
+from ukaidb.backend.base import Backend, BackendSQLError, ExecResult, Interrupted, Plan
+from ukaidb.engine.budget import BudgetManager
+from ukaidb.engine.cache import ResultCache, SingleFlight, make_key
+from ukaidb.engine.errors import UkaiError
+from ukaidb.engine.estimator import estimate as plan_estimate
+from ukaidb.engine.fingerprint import fingerprint
+from ukaidb.engine.log import QueryLog
+from ukaidb.engine.safety import check_safe
 from ukaidb.engine.session import AgentQuota, Budget, Role, Session
-from ukaidb.engine.types import QueryResult
+from ukaidb.engine.types import Fingerprint, Provenance, QueryResult
+
+_OUTCOME_BY_CODE = {
+    "forbidden_statement": "rejected",
+    "budget_scan_rows": "rejected",
+    "budget_agent_rate": "rejected",
+    "result_too_large": "rejected",
+    "idempotency_conflict": "rejected",
+    "unknown_pool": "rejected",
+    "killed": "killed",
+    "killed_wall_time": "killed",
+    "sql_error": "error",
+}
+_SUCCESS = ("executed", "cache_hit", "deduped")
+
+
+def _params_json(params: list | None) -> str | None:
+    return json.dumps(params, default=str) if params else None
+
+
+@dataclass
+class _Call:
+    session: Session
+    sql: str
+    params: list | None
+    idem_key: str | None
+    query_id: str
+    t0: float
+    row: dict[str, Any]
+
+
+@dataclass
+class _Served:
+    """What a single-flight leader shares with its followers."""
+
+    table: pa.Table
+    query_id: str
+    result_ref: str | None
+
+
+@dataclass
+class _Executed:
+    table: pa.Table
+    ex: ExecResult
+    plan: Plan
+    result_ref: str | None
+    stable: bool  # snapshots unchanged across the execute
+
+
+@dataclass
+class _Watch:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    done: bool = False
+    fired: bool = False
 
 
 class AgentEngine:
@@ -36,11 +104,36 @@ class AgentEngine:
         cache_max_bytes: int = 256 * 1024 * 1024,
         cache_ttl_s: float = 3600.0,
         cache_enabled: bool = True,
-        default_quota: AgentQuota = AgentQuota(),
+        default_quota: AgentQuota = AgentQuota(),  # noqa: B008 (frozen dataclass)
         clock=None,  # callable -> float seconds; default time.monotonic (tests inject)
         rebuild: bool = True,  # rebuild cache + idempotency map from the log at startup
     ) -> None:
-        raise NotImplementedError
+        if backend is None:
+            from ukaidb.backend.duckdb import DuckDBBackend
+
+            backend = DuckDBBackend()
+        self.backend = backend
+        self.state_dir = Path(state_dir) if state_dir is not None else Path(tempfile.mkdtemp())
+        self.clock = clock or time.monotonic
+        self.cache_enabled = cache_enabled
+        self.cache_ttl_s = cache_ttl_s
+        self.log = QueryLog(self.state_dir)
+        self.cache = ResultCache(cache_max_bytes, cache_ttl_s, self.clock)
+        self.flights = SingleFlight()
+        self.budgets = BudgetManager(default_quota, self.clock)
+        self._mu = (
+            threading.Lock()
+        )  # guards the small maps and counters below, never held during execute
+        self._sessions: dict[str, Session] = {}
+        self._session_locks: dict[str, threading.Lock] = {}
+        self._kill_flags: dict[str, bool] = {}
+        self._idem: dict[str, dict[str, Any]] = {}
+        self._counts = {"executions": 0, "cache_hits": 0, "deduped": 0}
+        lock_down = getattr(backend, "lock_down", None)
+        if callable(lock_down):
+            lock_down()
+        if rebuild:
+            self.rebuild_from_log()
 
     # sessions
     def session(
@@ -51,13 +144,27 @@ class AgentEngine:
         pool_id: str | None = None,
         session_id: str | None = None,
     ) -> Session:
-        raise NotImplementedError
+        if pool_id is not None and pool_id not in self.backend.pools():
+            raise UkaiError("unknown_pool", f"pool {pool_id} does not exist")
+        kw: dict[str, Any] = {}
+        if session_id is not None:
+            kw["session_id"] = session_id
+        s = Session(agent_id, budget=budget or Budget(), role=role, pool_id=pool_id, **kw)
+        self.backend.open_session(s.session_id, s.pool_id)
+        with self._mu:
+            self._sessions[s.session_id] = s
+            self._session_locks.setdefault(s.session_id, threading.Lock())
+        return s
 
     def close_session(self, session: Session) -> None:
-        raise NotImplementedError
+        self.backend.close_session(session.session_id)
+        with self._mu:
+            self._sessions.pop(session.session_id, None)
+            self._session_locks.pop(session.session_id, None)
+            self._kill_flags.pop(session.session_id, None)
 
     def set_quota(self, agent_id: str, quota: AgentQuota) -> None:
-        raise NotImplementedError
+        self.budgets.set_quota(agent_id, quota)
 
     # queries
     def run(
@@ -69,45 +176,496 @@ class AgentEngine:
         idempotency_key: str | None = None,
         task_id: str | None = None,
     ) -> QueryResult:
-        raise NotImplementedError
+        qid = uuid.uuid4().hex
+        c = _Call(
+            session,
+            sql,
+            params,
+            idempotency_key,
+            qid,
+            time.perf_counter(),
+            {
+                "ts": time.time(),
+                "query_id": qid,
+                "idempotency_key": idempotency_key,
+                "agent_id": session.agent_id,
+                "session_id": session.session_id,
+                "pool_id": session.pool_id,
+                "task_id": task_id,
+                "sql": sql,
+                "params": _params_json(params),
+                "cacheable": False,
+            },
+        )
+        with self._mu:
+            self._kill_flags[session.session_id] = False
+        try:
+            res = self._pipeline(c)
+        except UkaiError as e:
+            e.query_id = qid
+            self._log_error(c, e)
+            raise
+        except Exception as e:
+            err = UkaiError(
+                "sql_error",
+                f"internal error: {type(e).__name__}: {e}",
+                hint="Retry; if it persists, simplify the query.",
+            )
+            err.query_id = qid
+            self._log_error(c, err)
+            raise err from e
+        c.row["duration_ms"] = res.duration_ms
+        self.log.append(c.row)
+        return res
 
-    def estimate(self, session: Session, sql: str) -> dict:
+    def estimate(self, session: Session, sql: str, params: list | None = None) -> dict:
         """Dry run: {fp_exact, fp_shape, est_scan_rows, scan_nodes, cached, would_admit}."""
-        raise NotImplementedError
+        self._check_pool(session)
+        check_safe(sql, session.pool_id)
+        fp = fingerprint(sql, params)
+        snaps, complete = self._snapshots(fp, session.pool_id)
+        plan = plan_estimate(self.backend, sql, session.pool_id, params)
+        cached = False
+        if complete and fp.cacheable and self.cache_enabled:
+            cached = self.cache.get(make_key(fp.exact, snaps, session.pool_id)) is not None
+        return {
+            "fp_exact": fp.exact,
+            "fp_shape": fp.shape,
+            "est_scan_rows": plan.est_rows,
+            "scan_nodes": [{"table": n.table, "est_rows": n.est_rows} for n in plan.scan_nodes],
+            "cached": cached,
+            "would_admit": cached or self.budgets.would_admit(session, plan.est_rows),
+        }
 
     def kill(self, session: Session) -> None:
         """Interrupt the session's running statement; it fails with code 'killed'."""
-        raise NotImplementedError
+        with self._mu:
+            self._kill_flags[session.session_id] = True
+        self.backend.interrupt(session.session_id)
+
+    # ---- pipeline internals ----
+
+    def _check_pool(self, session: Session) -> None:
+        if session.pool_id is not None and session.pool_id not in self.backend.pools():
+            raise UkaiError(
+                "unknown_pool",
+                f"pool {session.pool_id} does not exist",
+                hint="The pool was discarded; create a new pool or use main.",
+            )
+
+    def _snapshots(self, fp: Fingerprint, pool_id: str | None) -> tuple[dict[str, str], bool]:
+        """Snapshot ids of the referenced tables; complete=False if any could not be resolved."""
+        snaps: dict[str, str] = {}
+        complete = True
+        for t in sorted(fp.tables):
+            try:
+                snaps[t] = self.backend.snapshot_id(t, pool_id)
+            except KeyError:
+                complete = False  # unknown table or CTE-shadowed name: never cache
+        return snaps, complete
+
+    def _pipeline(self, c: _Call) -> QueryResult:
+        s, row = c.session, c.row
+        self._check_pool(s)
+        check_safe(c.sql, s.pool_id)
+        fp = fingerprint(c.sql, c.params)
+        row["fp_exact"], row["fp_shape"] = fp.exact, fp.shape
+        snaps, complete = self._snapshots(fp, s.pool_id)
+        cacheable = fp.cacheable and complete
+        row["cacheable"] = cacheable
+        row["snapshot_ids"] = json.dumps(snaps)
+        key = make_key(fp.exact, snaps, s.pool_id)
+
+        if c.idem_key is not None:
+            replay = self._replay(c, fp)
+            if replay is not None:
+                return replay
+
+        for attempt in (0, 1):
+            if cacheable and self.cache_enabled:
+                hit = self.cache.get(key)
+                if hit is not None:
+                    return self._serve(
+                        c, fp, snaps, hit.table, "cache_hit", hit.query_id, hit.result_ref
+                    )
+            flight = None
+            if cacheable and self.cache_enabled:
+                leader, flight = self.flights.join_or_lead(key)
+                if not leader:
+                    flight.event.wait()
+                    err = flight.error
+                    if isinstance(err, UkaiError) and err.code == "sql_error":
+                        raise UkaiError(err.code, err.message, err.estimated, err.budget, err.hint)
+                    served = flight.result
+                    if served is not None:
+                        return self._serve(
+                            c,
+                            fp,
+                            snaps,
+                            served.table,
+                            "deduped",
+                            served.query_id,
+                            served.result_ref,
+                        )
+                    if attempt == 0:
+                        continue  # leader was rejected/killed/stale: retry once as ourselves
+                    flight = None  # second miss: run solo rather than wait again
+                elif self.cache_enabled:
+                    hit = self.cache.get(key)  # a flight may have just completed
+                    if hit is not None:
+                        self.flights.finish(
+                            key, flight, _Served(hit.table, hit.query_id, hit.result_ref)
+                        )
+                        return self._serve(
+                            c, fp, snaps, hit.table, "cache_hit", hit.query_id, hit.result_ref
+                        )
+            return self._lead(c, fp, snaps, cacheable, key, flight)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _replay(self, c: _Call, fp: Fingerprint) -> QueryResult | None:
+        with self._mu:
+            rec = self._idem.get(c.idem_key)  # type: ignore[arg-type]
+        if rec is None:
+            return None
+        if rec["sql"] != c.sql or rec["params"] != _params_json(c.params):
+            raise UkaiError(
+                "idempotency_conflict",
+                f"idempotency key {c.idem_key!r} was used with different sql or params",
+                hint="Use a new idempotency key for a different query.",
+            )
+        try:
+            table = self.log.load_result(rec["result_ref"])
+        except Exception:
+            return None  # result file gone: fall through and recompute
+        c.row["snapshot_ids"] = json.dumps(rec["snapshot_ids"])
+        return self._serve(
+            c,
+            fp,
+            rec["snapshot_ids"],
+            table,
+            "cache_hit",
+            rec["query_id"],
+            rec["result_ref"],
+            replay_of=rec["query_id"],
+        )
+
+    def _check_rows(self, c: _Call, nrows: int) -> None:
+        cap = c.session.budget.max_rows_returned
+        if cap is not None and nrows > cap:
+            c.row["result_ref"] = None
+            c.row["served_from"] = None
+            c.row["replay_of"] = None
+            raise UkaiError(
+                "result_too_large",
+                f"result has {nrows} rows; the session limit is {cap}",
+                estimated=nrows,
+                budget=cap,
+                hint="Add a LIMIT, a selective filter, or aggregate instead of returning raw rows.",
+            )
+
+    def _result(
+        self,
+        c: _Call,
+        fp: Fingerprint,
+        snaps: dict[str, str],
+        table: pa.Table,
+        outcome: str,
+        est: int | None,
+        actual: int | None,
+        replay_of: str | None = None,
+        **extra: Any,
+    ) -> QueryResult:
+        return QueryResult(
+            table=table,
+            outcome=outcome,  # type: ignore[arg-type]
+            provenance=Provenance(c.query_id, fp.exact, dict(snaps), c.session.pool_id),
+            est_scan_rows=est,
+            actual_scan_rows=actual,
+            duration_ms=(time.perf_counter() - c.t0) * 1000.0,
+            replay_of=replay_of,
+            extra=extra,
+        )
+
+    def _serve(
+        self,
+        c: _Call,
+        fp: Fingerprint,
+        snaps: dict[str, str],
+        table: pa.Table,
+        outcome: str,
+        served_from: str,
+        ref: str | None,
+        replay_of: str | None = None,
+    ) -> QueryResult:
+        """Serve an existing result (cache hit, dedup, replay): zero budget cost."""
+        c.row.update(
+            outcome=outcome,
+            served_from=served_from,
+            result_ref=ref,
+            replay_of=replay_of,
+            rows_returned=table.num_rows,
+        )
+        self._check_rows(c, table.num_rows)
+        key = "deduped" if outcome == "deduped" else "cache_hits"
+        with self._mu:
+            self._counts[key] += 1
+        self._register_idem(c, snaps, ref)
+        return self._result(
+            c, fp, snaps, table, outcome, None, None, replay_of, served_from=served_from
+        )
+
+    def _register_idem(self, c: _Call, snaps: dict[str, str], ref: str | None) -> None:
+        if c.idem_key is None or ref is None:
+            return
+        with self._mu:
+            self._idem.setdefault(
+                c.idem_key,
+                {
+                    "sql": c.sql,
+                    "params": _params_json(c.params),
+                    "query_id": c.row.get("replay_of") or c.row.get("served_from") or c.query_id,
+                    "result_ref": ref,
+                    "snapshot_ids": dict(snaps),
+                },
+            )
+
+    def _lead(
+        self,
+        c: _Call,
+        fp: Fingerprint,
+        snaps: dict[str, str],
+        cacheable: bool,
+        key,
+        flight,
+    ) -> QueryResult:
+        try:
+            done = self._execute(c, fp, snaps, cacheable, key)
+        except BaseException as e:
+            if flight is not None:
+                self.flights.finish(key, flight, error=e)
+            raise
+        if flight is not None:
+            shared = _Served(done.table, c.query_id, done.result_ref) if done.stable else None
+            self.flights.finish(key, flight, shared)
+        est, actual = done.plan.est_rows, done.ex.actual_scan_rows
+        c.row.update(
+            outcome="executed",
+            result_ref=done.result_ref,
+            rows_returned=done.table.num_rows,
+            actual_scan_rows=actual,
+        )
+        self._check_rows(c, done.table.num_rows)
+        self._register_idem(c, snaps, done.result_ref)
+        return self._result(
+            c, fp, snaps, done.table, "executed", est, actual, exec_ms=done.ex.duration_ms
+        )
+
+    def _execute(
+        self, c: _Call, fp: Fingerprint, snaps: dict[str, str], cacheable: bool, key
+    ) -> _Executed:
+        s, row = c.session, c.row
+        plan = plan_estimate(self.backend, c.sql, s.pool_id, c.params)
+        row["est_scan_rows"], row["est_bytes"] = plan.est_rows, plan.est_bytes
+        self.budgets.admit(s, plan.est_rows)
+        try:
+            ex = self._run_backend(c)
+        except UkaiError as e:
+            if e.code in ("killed", "killed_wall_time"):
+                self.budgets.debit(s.agent_id, plan.est_rows)  # the work was consumed
+            raise
+        stable = False
+        if cacheable:
+            after, complete = self._snapshots(fp, s.pool_id)
+            stable = complete and after == snaps
+        ref = None
+        try:
+            ref = self.log.write_result(c.query_id, ex.table)
+        except Exception:
+            ref = None  # result still returned; it just cannot be replayed or rebuilt
+        actual = ex.actual_scan_rows
+        self.budgets.debit(s.agent_id, plan.est_rows if actual is None else actual)
+        if stable and self.cache_enabled:
+            self.cache.put(key, ex.table, c.query_id, ref)
+        return _Executed(ex.table, ex, plan, ref, stable)
+
+    def _session_lock(self, sid: str) -> threading.Lock:
+        with self._mu:
+            return self._session_locks.setdefault(sid, threading.Lock())
+
+    def _run_backend(self, c: _Call) -> ExecResult:
+        s = c.session
+        sid = s.session_id
+        max_ms = s.budget.max_wall_ms
+        with self._session_lock(sid):  # one statement at a time per session
+            watch = _Watch()
+            timer = None
+            if max_ms is not None:
+                timer = threading.Timer(max_ms / 1000.0, self._fire, (watch, sid))
+                timer.daemon = True
+                timer.start()
+            t0 = time.perf_counter()
+            interrupted: Interrupted | None = None
+            sql_err: BackendSQLError | None = None
+            ex: ExecResult | None = None
+            if self._killed(sid):  # kill() landed before the statement started
+                watch.done = True
+                if timer is not None:
+                    timer.cancel()
+                raise self._killed_error()
+            with self._mu:
+                self._counts["executions"] += 1
+            try:
+                ex = self.backend.execute(sid, c.sql, c.params)
+            except Interrupted as e:
+                interrupted = e
+            except BackendSQLError as e:
+                sql_err = e
+            finally:
+                with watch.lock:
+                    watch.done = True
+                if timer is not None:
+                    timer.cancel()
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if max_ms is not None and (watch.fired or elapsed_ms > max_ms):
+            raise UkaiError(
+                "killed_wall_time",
+                f"statement exceeded the wall-time limit of {max_ms} ms",
+                estimated=int(elapsed_ms),
+                budget=max_ms,
+                hint="Add a selective filter, avoid cross joins, or raise max_wall_ms.",
+            )
+        if interrupted is not None:
+            raise self._killed_error()
+        if sql_err is not None:
+            raise UkaiError(
+                "sql_error", str(sql_err), hint="Fix the SQL: check table and column names."
+            )
+        if self._killed(sid):  # kill() arrived while running: discard the result
+            raise self._killed_error()
+        assert ex is not None
+        return ex
+
+    def _killed(self, sid: str) -> bool:
+        with self._mu:
+            return self._kill_flags.get(sid, False)
+
+    @staticmethod
+    def _killed_error() -> UkaiError:
+        return UkaiError(
+            "killed",
+            "statement was killed",
+            hint="The statement was cancelled by a kill request.",
+        )
+
+    def _fire(self, watch: _Watch, sid: str) -> None:
+        with watch.lock:
+            if watch.done:
+                return
+            watch.fired = True
+            self.backend.interrupt(sid)
+
+    def _log_error(self, c: _Call, e: UkaiError) -> None:
+        c.row["outcome"] = _OUTCOME_BY_CODE[e.code]
+        c.row["error_code"] = e.code
+        c.row["duration_ms"] = (time.perf_counter() - c.t0) * 1000.0
+        self.log.append(c.row)
 
     # admin data (bumps snapshots)
     def load_table(self, name: str, data: pa.Table) -> None:
-        raise NotImplementedError
+        self.backend.load_table(name, data)
 
     def append(self, name: str, data: pa.Table) -> None:
-        raise NotImplementedError
+        self.backend.append(name, data)
 
     # pools
     def create_pool(self, name: str) -> str:
-        raise NotImplementedError
+        pool_id = re.sub("[^a-z0-9_]", "_", name.lower())[:20] + "_" + uuid.uuid4().hex[:6]
+        self.backend.create_pool(pool_id)
+        return pool_id
 
     def discard_pool(self, pool_id: str) -> None:
-        raise NotImplementedError
+        self.backend.discard_pool(pool_id)
+        self.cache.purge_pool(pool_id)
 
     def pool_write(self, session: Session, table: str, data: pa.Table) -> None:
         """Append to the session's pool delta. Requires role 'writer' and a pool session."""
-        raise NotImplementedError
+        if session.role != "writer" or session.pool_id is None:
+            raise UkaiError(
+                "forbidden_statement",
+                "pool_write requires a writer session bound to a pool",
+                hint="Open a session with role='writer' and a pool_id.",
+            )
+        self._check_pool(session)
+        try:
+            self.backend.pool_append(session.pool_id, table, data)
+        except KeyError as e:
+            raise UkaiError(
+                "sql_error", f"unknown table {table}", hint="Write an existing table."
+            ) from e
+        self.cache.purge_pool(session.pool_id)  # old snapshots can never match again
 
     # log
     def read_log(self) -> list[dict]:
-        raise NotImplementedError
+        return self.log.read()
 
     def rebuild_from_log(self) -> int:
         """Reload cache entries whose snapshots are still current; return count loaded."""
-        raise NotImplementedError
+        loaded = 0
+        pools = set(self.backend.pools())
+        now_wall, now_clock = time.time(), self.clock()
+        for r in self.log.read():
+            try:
+                if r.get("outcome") not in _SUCCESS or not r.get("result_ref"):
+                    continue
+                snaps = json.loads(r["snapshot_ids"]) if r.get("snapshot_ids") else {}
+                if r.get("idempotency_key") is not None:
+                    self._idem.setdefault(
+                        r["idempotency_key"],
+                        {
+                            "sql": r["sql"],
+                            "params": r.get("params"),
+                            "query_id": r.get("replay_of") or r.get("served_from") or r["query_id"],
+                            "result_ref": r["result_ref"],
+                            "snapshot_ids": snaps,
+                        },
+                    )
+                if r["outcome"] != "executed" or not r.get("cacheable") or not self.cache_enabled:
+                    continue
+                pool = r.get("pool_id")
+                age = now_wall - r["ts"]
+                if age > self.cache_ttl_s or (pool is not None and pool not in pools):
+                    continue
+                if any(self._current_id(t, pool) != v for t, v in snaps.items()):
+                    continue
+                table = self.log.load_result(r["result_ref"])
+                key = make_key(r["fp_exact"], snaps, pool)
+                if self.cache.put(key, table, r["query_id"], r["result_ref"], now_clock - age):
+                    loaded += 1
+            except Exception:
+                continue  # unreadable file or malformed row: skip, never fatal
+        return loaded
+
+    def _current_id(self, table: str, pool: str | None) -> str | None:
+        try:
+            return self.backend.snapshot_id(table, pool)
+        except KeyError:
+            return None
 
     def stats(self) -> dict:
         """{cache_entries, cache_bytes, executions, cache_hits, deduped}."""
-        raise NotImplementedError
+        entries, nbytes = self.cache.stats()
+        with self._mu:
+            counts = dict(self._counts)
+        return {"cache_entries": entries, "cache_bytes": nbytes, **counts}
 
     def close(self) -> None:
-        raise NotImplementedError
+        with self._mu:
+            sessions = list(self._sessions.values())
+            self._sessions.clear()
+        for s in sessions:
+            try:
+                self.backend.close_session(s.session_id)
+            except Exception:
+                pass
+        self.backend.close()
+        self.log.close()
