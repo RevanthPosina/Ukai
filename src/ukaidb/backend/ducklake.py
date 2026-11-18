@@ -159,6 +159,27 @@ class _Tx:
         return st
 
 
+def copy_lake(src: str | Path, dst: str | Path) -> Path:
+    """Copy a lake (catalog and Parquet files, not the engine state dir) to `dst` so the copy can
+    be changed without touching the original. The catalog stores its data path as an absolute
+    path, so the copy's path is rewritten. `src` must not be open for writing elsewhere."""
+    import shutil
+
+    src, dst = Path(src).resolve(), Path(dst).resolve()
+    dst.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src / "meta.ducklake", dst / "meta.ducklake")
+    shutil.copytree(src / "files", dst / "files", dirs_exist_ok=True)
+    con = duckdb.connect(str(dst / "meta.ducklake"))
+    try:
+        con.execute(
+            "UPDATE ducklake_metadata SET value = ? WHERE key = 'data_path'",
+            [str(dst / "files") + "/"],
+        )
+    finally:
+        con.close()
+    return dst
+
+
 class DuckLakeBackend:
     def __init__(self, root: str | Path) -> None:
         self._root = Path(root).resolve()

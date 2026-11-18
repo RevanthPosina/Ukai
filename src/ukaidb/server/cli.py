@@ -71,6 +71,14 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--root", required=True, metavar="ROOT")
     q.add_argument("--from", dest="source", default="data/real.duckdb", metavar="DUCKDB")
     q.add_argument("--force", action="store_true", help="replace an existing root")
+
+    p = sub.add_parser("demo", help="narrated terminal walkthrough (works on a copy of the lake)")
+    p.add_argument("--lake", default="data/lake", metavar="ROOT")
+    p.add_argument("--offline", action="store_true", help="SIMULATED agents in act 1; no API key")
+    p.add_argument(
+        "--max-usd", type=float, default=0.10, help="LLM spend cap (default: %(default)s)"
+    )
+    p.add_argument("--pace", type=float, default=1.0, help="pause multiplier; 0 = no pauses")
     return ap
 
 
@@ -248,6 +256,18 @@ def _cmd_lake(args) -> int:
     return 0
 
 
+def _cmd_demo(args) -> int:
+    from ukaidb.server.demo import Out, run_demo
+
+    return run_demo(
+        args.lake,
+        offline=args.offline,
+        max_usd=args.max_usd,
+        pace=args.pace,
+        out=Out(pace=args.pace),
+    )
+
+
 _HANDLERS = {
     "init": _cmd_init,
     "run": _cmd_run,
@@ -262,8 +282,8 @@ def main(argv: list[str] | None = None) -> int:
     as_json = bool(getattr(args, "json", False)) or args.cmd == "explain"
     engine = None
     try:
-        if args.cmd in ("mcp", "lake"):
-            return _cmd_mcp(args) if args.cmd == "mcp" else _cmd_lake(args)
+        if args.cmd in ("mcp", "lake", "demo"):
+            return {"mcp": _cmd_mcp, "lake": _cmd_lake, "demo": _cmd_demo}[args.cmd](args)
         engine = _make_engine(args)
         return _HANDLERS[args.cmd](engine, args)
     except UkaiError as e:
