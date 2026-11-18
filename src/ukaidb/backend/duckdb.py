@@ -146,7 +146,7 @@ class DuckDBBackend:
         except Exception:
             return None
 
-    def explain(self, sql: str, pool_id: str | None = None) -> Plan:
+    def explain(self, sql: str, pool_id: str | None = None, params: list | None = None) -> Plan:
         if pool_id is not None:
             _check_pool(pool_id)
         with self._admin:
@@ -154,9 +154,9 @@ class DuckDBBackend:
         try:
             if pool_id is not None:
                 cur.execute(f"SET search_path = '{_pool_schema(pool_id)},main'")
-            rows = cur.execute(f"EXPLAIN (FORMAT JSON) {sql}").fetchall()
+            rows = cur.execute(f"EXPLAIN (FORMAT JSON) {sql}", params).fetchall()
             plan = json.loads(rows[0][1])
-            cols = cur.execute(f"DESCRIBE {sql}").fetchall()
+            cols = cur.execute(f"DESCRIBE {sql}", params).fetchall()
         except duckdb.Error as e:
             raise BackendSQLError(str(e)) from e
         finally:
@@ -283,15 +283,18 @@ class DuckDBBackend:
         delta = f"{schema}.{_q(_DELTA_PREFIX + t)}"
         base = f"main.{_q(t)}"
         base_cols = self._con.execute(f"SELECT name, type FROM pragma_table_info('{t}')").fetchall()
+        exists = self._con.execute(
+            "SELECT count(*) FROM duckdb_tables() WHERE database_name = current_database() "
+            "AND schema_name = ? AND table_name = ?",
+            [_pool_schema(pool_id), _DELTA_PREFIX + t],
+        ).fetchall()[0][0]
         compatible = False
-        try:
+        if exists:
             delta_cols = self._con.execute(
                 "SELECT name, type FROM pragma_table_info(?)",
                 [f"{_pool_schema(pool_id)}.{_DELTA_PREFIX + t}"],
             ).fetchall()
-            compatible = bool(delta_cols) and delta_cols == base_cols
-        except duckdb.Error:
-            compatible = False
+            compatible = delta_cols == base_cols
         if not compatible:
             self._con.execute(f"CREATE OR REPLACE TABLE {delta} AS SELECT * FROM {base} LIMIT 0")
             self._set_token(f"pool:{pool_id}:{t}")
