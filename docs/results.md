@@ -303,3 +303,14 @@ Reading:
 - create_pool adds no Parquet files (bytes and file count unchanged): it writes registry rows and views only.
 - Read cost grows with nesting depth (each level adds one more pinned source and anti-join) and is flat in the number of live pools.
 - Only one run was made; the first read of each query is a discarded warm-up. No numbers were tuned.
+
+## Phase 5 live MCP session (2026-11-18): REAL model, real data
+
+Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (claude-haiku-5-5 as an MCP client of `ukai mcp --lake data/lake` over stdio; data/lake built with `ukai lake init --root data/lake --from data/real.duckdb`). The task needs all 9 tools: schema, estimate, query, create a pool, delete negative-fare trips in it, compare main vs the pool, diff, create and discard a scratch pool, merge.
+
+| attempt | turns | $ | tools used | outcome | transcript |
+|---|---|---|---|---|---|
+| 1 | 11 | 0.0105 | 8 of 9 (no merge_pool) | Agent discarded the cleanup pool instead of the scratch pool, so there was nothing to merge; it reported its own mistake. Main stayed unchanged (115,895 negative trips), so pool isolation contained the error. | docs/mcp_session_attempt1.md |
+| 2 | 12 | 0.0112 | 9 of 9 | Cleanup merged: main went from 115,895 negative-fare trips to 0; diff showed 115,895 removed, 0 added. | docs/mcp_session.md |
+
+Both attempts are reported; attempt 2 was a plain re-run with no prompt changes.
