@@ -58,3 +58,21 @@ One line each: decision, why, date.
 - Phase 4 scope (PLAN.md "borrowed OLAP techniques"): (a) derivation cache, "project" rule only, as measured by the replay; (b) layout: sorted copy of the large table, measured by re-running logged SQL; (c) multi-query shared scans DROPPED: they need executor changes inside DuckDB, and cross-task sharing measured under 1%. Recycler-style eviction is deferred until a cache ever evicts on our workloads. 2026-11-18
 - **Derivation** (`engine/derive.py`): new pipeline step 5b, after an exact cache miss and before single-flight. It looks for a cached entry with the same derivation core (canonical FROM/CTE/WHERE/GROUP BY/HAVING/DISTINCT), the same snapshot ids and the same pool, where the project rule holds (subset of select exprs with renames, compatible ORDER BY/LIMIT). It computes the result through a new `Backend.derive(source: pa.Table, sql: str)`, which runs SQL over the source registered as `cached`, so the engine still never imports duckdb. Outcome "derived", zero cost (skips admission and quota, like a hit), served_from = source query_id, result stored and cached under Q's own key. `AgentEngine(derive_enabled=True)` applies only when cache_enabled. stats() gains "derived"; scorecard served_from gains "derived". 2026-11-18
 - Phase 4 outcome: derivation cache KEPT (engine-replay: reuse 56% to 66%, executed scan rows -20%, 0 wrong of 13). Sorted layout DROPPED (-0.7% wall time; data already 0.956 time-correlated). Shared scans DROPPED (needs executor changes; cross-task sharing under 1%). 2026-11-18
+
+## Phase 5 decisions
+
+- Storage for pinned pools: DuckLake (DuckDB extension), user-approved deviation from PLAN.md's Iceberg. DuckLake snapshots/time travel pin each pool's base; branching (delta + tombstones, diff, merge, compare) stays our layer. 2026-11-18
+- `mcp` Python SDK added for server/mcp.py only (user-approved); engine stays SDK-free. 2026-11-18
+
+## Phase 5 contracts
+
+- **DuckLakeBackend** (`backend/ducklake.py`, `DuckLakeBackend(root)`) implements the full Backend protocol over a DuckLake catalog at `<root>/meta.ducklake` with Parquet under `<root>/files/`. Per-table snapshot ids stay our tokens; each token also records the DuckLake snapshot version it corresponds to. DuckDBBackend keeps its Phase 1 overlay pools for the existing tests. 2026-11-18
+- **Pools v2** (engine API, backend-agnostic):
+  - `create_pool(name, parent=None, ttl_s=None)` pins each base table at its current DuckLake version, or at the parent's state; metadata-only.
+  - Pool state = pinned base minus tombstones (base rowids) plus a delta.
+  - `pool_write` appends; `pool_delete(session, table, where)` and `pool_update(session, table, set, where)` return affected row counts. Predicates and SET expressions pass the safety checker as part of a SELECT.
+  - `diff_pool(pool_id, table)` returns `{added, removed}` Arrow tables.
+  - `merge_pool(pool_id)` applies all tables in one transaction, bumps snapshot ids, closes the pool, and returns `{"tables": {t: {"added", "removed"}}}`. If any written table's main version moved since pinning, it raises `merge_conflict` (retryable) and applies nothing.
+  - `rebase_pool(pool_id)` re-pins to current main and keeps the delta and tombstones.
+  - `compare(session, sql, pools)` runs sql per pool (None = "main") through run() and unions the results with a leading `pool` column.
+  - `gc()` discards pools past their TTL and returns their ids. 2026-11-18
