@@ -1,0 +1,392 @@
+[
+ {
+  "id": "T01",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "How many taxi trips have a pickup_at in January 2024 (from 2024-01-01 00:00:00 up to but excluding 2024-02-01 00:00:00)?",
+  "reference_sql": "SELECT count(*) FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-02-01'",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T02",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "The data contains some trips with bad pickup timestamps. How many trips have a pickup_at earlier than 2024-01-01 00:00:00?",
+  "reference_sql": "SELECT count(*) FROM taxi WHERE pickup_at < TIMESTAMP '2024-01-01'",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T03",
+  "split": "dev",
+  "dataset": "hits",
+  "question": "In the hits table, how many rows have advengineid different from 0?",
+  "reference_sql": "SELECT count(*) FROM hits WHERE advengineid <> 0",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T04",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "What is the average fare_amount, rounded to 2 decimal places, of trips paid by credit card (payment_type = 1) with trip_distance greater than 0 and pickup_at in February 2024 (2024-02-01 up to but excluding 2024-03-01)?",
+  "reference_sql": "SELECT round(avg(fare_amount), 2) FROM taxi WHERE payment_type = 1 AND trip_distance > 0 AND pickup_at >= TIMESTAMP '2024-02-01' AND pickup_at < TIMESTAMP '2024-03-01'",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T05",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "What is the total tip_amount, rounded to the nearest whole dollar, over trips paid by credit card (payment_type = 1) with pickup_at in March 2024 (2024-03-01 up to but excluding 2024-04-01)?",
+  "reference_sql": "SELECT round(sum(tip_amount), 0) FROM taxi WHERE payment_type = 1 AND pickup_at >= TIMESTAMP '2024-03-01' AND pickup_at < TIMESTAMP '2024-04-01'",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T06",
+  "split": "dev",
+  "dataset": "hits",
+  "question": "How many distinct userid values appear in the hits table?",
+  "reference_sql": "SELECT count(DISTINCT userid) FROM hits",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T07",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "Among trips with pickup_at from 2024-01-01 up to but excluding 2024-04-01, which 5 pu_location_id values have the most trips? Return pu_location_id and trip count, ordered by trip count descending, ties broken by the smaller pu_location_id first.",
+  "reference_sql": "SELECT pu_location_id, count(*) AS trips FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01' GROUP BY 1 ORDER BY trips DESC, pu_location_id ASC LIMIT 5",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T08",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "For each vendor_id, what is the average trip_distance (rounded to 2 decimals) over trips with pickup_at from 2024-01-01 up to but excluding 2024-04-01 and a trip_distance strictly between 0 and 100 miles? Return vendor_id and the average, ordered by vendor_id ascending.",
+  "reference_sql": "SELECT vendor_id, round(avg(trip_distance), 2) FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01' AND trip_distance > 0 AND trip_distance < 100 GROUP BY 1 ORDER BY 1",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T09",
+  "split": "dev",
+  "dataset": "hits",
+  "question": "What is the average resolutionwidth over all rows of the hits table, rounded to 2 decimal places?",
+  "reference_sql": "SELECT round(avg(resolutionwidth), 2) FROM hits",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T10",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "What percentage of all trips in the taxi table (no date filter) have a NULL passenger_count? Round to 2 decimal places (e.g. 12.34 means 12.34%).",
+  "reference_sql": "SELECT round(100.0 * count(*) FILTER (WHERE passenger_count IS NULL) / count(*), 2) FROM taxi",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T11",
+  "split": "heldout",
+  "dataset": "taxi",
+  "question": "Considering only trips with pickup_at from 2024-01-01 up to but excluding 2024-04-01 and payment_type of 1 (credit card) or 2 (cash), what percentage were paid in cash (payment_type = 2)? Round to 2 decimal places.",
+  "reference_sql": "SELECT round(100.0 * count(*) FILTER (WHERE payment_type = 2) / count(*), 2) FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01' AND payment_type IN (1, 2)",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T12",
+  "split": "heldout",
+  "dataset": "hits",
+  "question": "Among hits with a non-empty searchphrase (searchphrase <> ''), which 5 search phrases have the most hits? Return the phrase and hit count, ordered by hit count descending, ties broken alphabetically ascending by phrase (plain binary string order).",
+  "reference_sql": "SELECT searchphrase, count(*) AS c FROM hits WHERE searchphrase <> '' GROUP BY 1 ORDER BY c DESC, searchphrase ASC LIMIT 5",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T13",
+  "split": "heldout",
+  "dataset": "taxi",
+  "question": "How many trips have a negative total_amount (total_amount < 0)? No date filter.",
+  "reference_sql": "SELECT count(*) FROM taxi WHERE total_amount < 0",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T14",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "For trips with pickup_at in January 2024 (2024-01-01 up to but excluding 2024-02-01), how many trips are there for each ISO day of week of pickup_at (1 = Monday ... 7 = Sunday)? Return day number and trip count, ordered by day number ascending.",
+  "reference_sql": "SELECT isodow(pickup_at) AS dow, count(*) FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-02-01' GROUP BY 1 ORDER BY 1",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T15",
+  "split": "dev",
+  "dataset": "hits",
+  "question": "Which 5 regionid values have the most distinct userid values in the hits table? Return regionid and the distinct user count, ordered by distinct users descending, ties broken by smaller regionid.",
+  "reference_sql": "SELECT regionid, count(DISTINCT userid) AS u FROM hits GROUP BY 1 ORDER BY u DESC, regionid ASC LIMIT 5",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T16",
+  "split": "heldout",
+  "dataset": "taxi",
+  "question": "Restrict to trips with pickup_at from 2024-01-01 up to but excluding 2024-04-01. For each calendar month (1, 2, 3) of pickup_at, find the single calendar day with the most trips (ties: earliest date). Return month number, the date, and the trip count, ordered by month number ascending.",
+  "reference_sql": "WITH d AS (SELECT CAST(pickup_at AS DATE) AS day, count(*) AS trips FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01' GROUP BY 1), r AS (SELECT month(day) AS m, day, trips, row_number() OVER (PARTITION BY month(day) ORDER BY trips DESC, day ASC) AS rn FROM d) SELECT m, day, trips FROM r WHERE rn = 1 ORDER BY m",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T17",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "Considering only trips with fare_amount > 0, let the overall average fare be the mean fare_amount across all those trips (no date filter). How many pu_location_id values have more than 100 such trips AND a mean fare_amount (over their own trips with fare_amount > 0) strictly greater than the overall average?",
+  "reference_sql": "WITH t AS (SELECT * FROM taxi WHERE fare_amount > 0), o AS (SELECT avg(fare_amount) AS a FROM t), l AS (SELECT pu_location_id, count(*) AS n, avg(fare_amount) AS a FROM t GROUP BY 1) SELECT count(*) FROM l, o WHERE l.n > 100 AND l.a > o.a",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T18",
+  "split": "dev",
+  "dataset": "hits",
+  "question": "Among hits with a non-empty mobilephonemodel, which 5 models have the most distinct userid values? Return the model and distinct user count, ordered by distinct users descending, ties broken alphabetically ascending by model.",
+  "reference_sql": "SELECT mobilephonemodel, count(DISTINCT userid) AS u FROM hits WHERE mobilephonemodel <> '' GROUP BY 1 ORDER BY u DESC, mobilephonemodel ASC LIMIT 5",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T19",
+  "split": "heldout",
+  "dataset": "taxi",
+  "question": "Among trips with pickup_at from 2024-01-01 up to but excluding 2024-04-01 and pu_location_id different from do_location_id, which 5 (pu_location_id, do_location_id) pairs have the most trips? Return pu_location_id, do_location_id and trip count, ordered by trip count descending, ties broken by smaller pu_location_id, then smaller do_location_id.",
+  "reference_sql": "SELECT pu_location_id, do_location_id, count(*) AS trips FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01' AND pu_location_id <> do_location_id GROUP BY 1, 2 ORDER BY trips DESC, 1, 2 LIMIT 5",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T20",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "Among trips with pickup_at from 2024-01-01 up to but excluding 2024-04-01, which hour of the day (0-23, taken from pickup_at) has the most trips? Return the hour and its trip count (ties: smaller hour).",
+  "reference_sql": "SELECT hour(pickup_at) AS h, count(*) AS trips FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01' GROUP BY 1 ORDER BY trips DESC, h ASC LIMIT 1",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T21",
+  "split": "heldout",
+  "dataset": "hits",
+  "question": "What percentage of rows in the hits table have ismobile = 1? Round to 2 decimal places.",
+  "reference_sql": "SELECT round(100.0 * count(*) FILTER (WHERE ismobile = 1) / count(*), 2) FROM hits",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T22",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "Among trips with pickup_at from 2024-01-01 up to but excluding 2024-04-01, how many lasted strictly more than 3 hours (dropoff_at minus pickup_at greater than 3 hours)?",
+  "reference_sql": "SELECT count(*) FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01' AND dropoff_at - pickup_at > INTERVAL 3 HOUR",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T23",
+  "split": "heldout",
+  "dataset": "taxi",
+  "question": "What is the average congestion_surcharge, rounded to 3 decimal places, over trips with pickup_at in January 2024 (2024-01-01 up to but excluding 2024-02-01), ignoring trips where congestion_surcharge is NULL?",
+  "reference_sql": "SELECT round(avg(congestion_surcharge), 3) FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-02-01' AND congestion_surcharge IS NOT NULL",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T24",
+  "split": "dev",
+  "dataset": "hits",
+  "question": "In the hits table, which hour of day (0-23, taken directly from the eventtime column) has the most hits? Return the hour and the hit count (ties: smaller hour).",
+  "reference_sql": "SELECT hour(eventtime) AS h, count(*) AS c FROM hits GROUP BY 1 ORDER BY c DESC, h ASC LIMIT 1",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T25",
+  "split": "heldout",
+  "dataset": "taxi",
+  "question": "Among trips paid by credit card (payment_type = 1) with fare_amount >= 5 and pickup_at from 2024-01-01 up to but excluding 2024-04-01, what is the overall tip rate: 100 times total tip_amount divided by total fare_amount? Round to 2 decimal places.",
+  "reference_sql": "SELECT round(100.0 * sum(tip_amount) / sum(fare_amount), 2) FROM taxi WHERE payment_type = 1 AND fare_amount >= 5 AND pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01'",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T26",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "Count trips per calendar day of pickup_at for January 2024 (2024-01-01 through 2024-01-31). Which day had the largest increase in trip count compared with the previous calendar day (the first day has no previous day)? Return the date, its trip count, the previous day's trip count, and the increase (ties: earliest date).",
+  "reference_sql": "WITH d AS (SELECT CAST(pickup_at AS DATE) AS day, count(*) AS trips FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-02-01' GROUP BY 1), x AS (SELECT day, trips, lag(trips) OVER (ORDER BY day) AS prev FROM d) SELECT day, trips, prev, trips - prev AS inc FROM x WHERE prev IS NOT NULL ORDER BY inc DESC, day ASC LIMIT 1",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T27",
+  "split": "dev",
+  "dataset": "hits",
+  "question": "Take the host of each hit's url: the text after 'http://' or 'https://' up to the next '/' (keep any 'www.' prefix and port). Ignoring hits whose url yields no host, which 5 hosts have the most hits? Return host and hit count, ordered by hit count descending, ties alphabetical ascending by host.",
+  "reference_sql": "SELECT regexp_extract(url, '^https?://([^/]+)', 1) AS host, count(*) AS c FROM hits WHERE regexp_extract(url, '^https?://([^/]+)', 1) <> '' GROUP BY 1 ORDER BY c DESC, host ASC LIMIT 5",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T28",
+  "split": "heldout",
+  "dataset": "taxi",
+  "question": "Using only trips with pickup_at from 2024-01-01 up to but excluding 2024-04-01: how many distinct location IDs appear as a pu_location_id but never appear as a do_location_id (among those same trips)?",
+  "reference_sql": "WITH t AS (SELECT pu_location_id, do_location_id FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01'), p AS (SELECT DISTINCT pu_location_id AS id FROM t), d AS (SELECT DISTINCT do_location_id AS id FROM t) SELECT count(*) FROM p LEFT JOIN d USING (id) WHERE d.id IS NULL",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T29",
+  "split": "dev",
+  "dataset": "taxi",
+  "question": "Among trips with pickup_at from 2024-01-01 up to but excluding 2024-04-01 and a non-NULL ratecode_id, consider ratecode_id values with at least 1000 trips. Return the 3 ratecode_id values with the highest average total_amount (rounded to 2 decimals), as ratecode_id and average, ordered by average descending (ties: smaller ratecode_id).",
+  "reference_sql": "SELECT ratecode_id, round(avg(total_amount), 2) AS a FROM taxi WHERE pickup_at >= TIMESTAMP '2024-01-01' AND pickup_at < TIMESTAMP '2024-04-01' AND ratecode_id IS NOT NULL GROUP BY 1 HAVING count(*) >= 1000 ORDER BY avg(total_amount) DESC, ratecode_id ASC LIMIT 3",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "T30",
+  "split": "heldout",
+  "dataset": "hits",
+  "question": "How many distinct userid values have at least one hit with ismobile = 0 and also at least one hit with ismobile = 1?",
+  "reference_sql": "WITH a AS (SELECT DISTINCT userid FROM hits WHERE ismobile = 0), b AS (SELECT DISTINCT userid FROM hits WHERE ismobile = 1) SELECT count(*) FROM a JOIN b USING (userid)",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ }
+]

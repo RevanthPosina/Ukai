@@ -31,3 +31,11 @@ One line each: decision, why, date.
 - `cache_enabled=False` also disables single-flight dedup, so condition A is plain execution with no reuse. 2026-11-17
 - Killed runs debit the agent bucket by their estimate (they consumed work); rejected runs debit nothing. 2026-11-17
 - Leaders whose snapshots changed mid-execute share no result; followers retry once. 2026-11-17
+- Phase 2 data: NYC TLC yellow taxi 2024-01..03 (~9.5M rows) + ClickBench hits_0 (1M rows), checksums in data/raw/SHA256SUMS; loaded into data/real.duckdb as tables `taxi`, `hits`. 2026-11-17
+- `anthropic` SDK added for the agent loop only (user-approved); engine stays SDK-free. 2026-11-17
+- Agent default model claude-haiku-5-5 ($0.10/$0.50 per M tokens); hard USD cap via a spend meter, default $5. 2026-11-17
+- Condition A = AgentEngine(cache_enabled=False), not a separate plain-DuckDB path, so both conditions log identically and duplicate % is measured the same way; reuse is the only difference. 2026-11-17
+- Agents of one seed share one engine and run concurrently, so cross-agent reuse can show up in B. 2026-11-17
+- Tool results capped at 50 rows and wrapped as untrusted data, never merged into instructions. 2026-11-17
+- A scripted, seeded SIMULATED agent exercises the harness offline; its numbers never count toward the go/no-go. 2026-11-17
+- User chose build-only for Phase 2: no paid runs until they supply a key and say go. 2026-11-17
