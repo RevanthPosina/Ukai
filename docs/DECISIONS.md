@@ -40,3 +40,4 @@ One line each: decision, why, date.
 - A scripted, seeded SIMULATED agent exercises the harness offline; its numbers never count toward the go/no-go. 2026-11-17
 - User chose build-only for Phase 2: no paid runs until they supply a key and say go. 2026-11-17
 - Local agent via Ollama (stdlib HTTP, no new dep), same system prompt/tools/row cap/max_turns as ClaudeAgent; temperature 0, so seeds only reorder tasks. Results labeled REAL (ollama:<model>) and reported apart from Claude. 2026-11-17
+- Phase 2 verdict revised to GO, re-scoped: reuse targets parallel-attempt (fan-out) workloads; pools and cost guardrails become co-equal pillars. Evidence: docs/results.md 10-attempt Haiku run. 2026-11-18

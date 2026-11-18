@@ -30,3 +30,8 @@ then `uv run python -m ukaidb.bench report --run data/runs/<run_id>`.
 ## Claude Haiku evidence (2026-11-18, open split, 3 seeds, 4 workers, $0.07)
 - 10/10 solved, 0% duplicate and 0% shape-duplicate queries, 0 cache hits in B. Explanation (c), a stronger agent, is now tested and doesn't rescue the reuse thesis either.
 - Conclusion on the evidence so far: on single-question analytical tasks (precise or goal-style, sequential or concurrent, weak or strong agent), agents don't repeat queries. Result reuse doesn't earn its place as the headline. Recommendation: no-go for reuse as the thesis. If continuing, re-scope around budgets/admission and pools, which need their own benchmark (runaway queries, cost caps, isolated writes).
+
+## Parallel attempts change the answer (2026-11-18, Haiku, 10 attempts per open task, $0.22)
+- Earlier runs used 1 attempt per task. The CIDR paper's redundancy comes from many parallel attempts per question (it used 50). With 10 attempts: 56% exact duplicate queries, 66% duplicate sub-plans; B hit the cache on 51% of queries and scanned 45% fewer rows at equal accuracy.
+- Criterion 1 (>= 20% duplicates) passes for parallel-attempt workloads and fails for single-attempt ones. Reuse is cross-attempt (same question), not cross-task.
+- Revised recommendation: GO, re-scoped. Reuse stays, aimed at fan-out workloads (best-of-k, multi-agent attempts on the same question). Pools (branching on an embedded analytical engine) and cost guardrails join it as co-equal pillars, per the literature gap (BranchBench covers no DuckDB-like engine). Caveats: 1 seed, 10 tasks, one model; savings are database work, not LLM spend.

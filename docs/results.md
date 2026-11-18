@@ -116,3 +116,33 @@ Agent: REAL, `claude-haiku-5-5`, 4 concurrent agents per engine, 3 seeds. Tasks:
 Reading:
 - Still no redundancy: 0 identical and 0 shape-identical queries across 6 runs, 0 cache hits. B's 9% fewer scan rows comes from B's agents happening to issue fewer queries (1.30 vs 1.43), not from reuse.
 - Haiku is more accurate than gemma4 (10/10 vs 9/10) and about 25x faster, and it explores no more: about 1.4 queries per task.
+
+## Phase 2 parallel-attempts run (2026-11-18): REAL agent, Claude Haiku, 10 attempts per task
+
+Setup follows the CIDR 2026 "Agent-First" paper: many independent attempts per question, redundancy measured on plan sub-plans as well as whole queries.
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition A,B --seeds 1 --attempts 10 --split open --workers 4 --db data/real.duckdb --out data/runs --max-usd 1`, then `uv run python -m ukaidb.bench subplans --run data/runs/20261118-104314-69bb --db data/real.duckdb` (run dir `data/runs/20261118-104314-69bb`). LLM spend: $0.2198. 1 seed, so no variance estimate. Agent REAL (`claude-haiku-5-5`, default temperature), data REAL, 4 concurrent agents per engine, 10 open tasks x 10 attempts = 100 agent runs per condition.
+
+| metric | A (no reuse) | B (cache + dedup) |
+|---|---|---|
+| attempt success % | 100 | 100 |
+| scan rows (total) | 679,714,495 | 374,265,825 |
+| queries / attempt | 1.32 | 1.27 |
+| duplicate query % | 56.3 | 51.2 |
+| shape-duplicate % | 60.9 | 54.3 |
+| cache hit rate | 0 | 0.512 |
+| LLM input tokens / solved task (all 10 attempts) | 91,074 | 88,708 |
+| LLM cost USD | 0.112 | 0.108 |
+| wall time (s) | 100.5 | 95.6 |
+| sub-plan duplicate % | 66.1 | 60.9 |
+| leaf (scan) sub-plan duplicate % | 82.1 | 78.7 |
+| size>=2 sub-plan duplicate % | 63.2 | 57.6 |
+| cross-attempt shared % (task, sub-plan) pairs | 33.8 | 28.6 |
+| cross-task shared % of distinct sub-plans | 0.7 | 0.6 |
+
+Reading:
+- Redundancy appears once there are parallel attempts: over half the queries repeat exactly. B served 51% of queries from cache and scanned 45% fewer rows, with no loss of accuracy (100% vs 100%).
+- The reuse is almost entirely across attempts at the same question (34% of a task's sub-plans recur in another attempt), not across different questions (under 1%).
+- LLM tokens, cost and wall time barely move: the cache saves database work, not agent work. DuckDB time is small at this data size, so the 45% saving matters where scans are expensive (large or cloud-billed data).
+- Baseline for comparison: the 1-attempt Haiku run (`data/runs/20261118-102057-f2d8`) had 2.3% sub-plan duplicates and 0% exact duplicates.
+- An earlier 10-attempt run (`data/runs/20261118-104017-5487`, $0.2094, 8 workers) lost 18 B attempts to API rate limits (429) before retries were added. It is not used; its reuse figures were similar (48% duplicates, 48% B hit rate).
