@@ -7,7 +7,9 @@ import os
 import sys
 from pathlib import Path
 
+from ukaidb.agents import ollama_agent
 from ukaidb.agents.claude_agent import PRICES, ClaudeAgent, SpendMeter, default_model
+from ukaidb.agents.ollama_agent import OllamaAgent
 from ukaidb.agents.scripted_agent import ScriptedAgent
 from ukaidb.bench import harness
 
@@ -20,7 +22,7 @@ def _parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("run", help="run a benchmark")
-    p.add_argument("--agent", choices=["scripted", "claude"], required=True)
+    p.add_argument("--agent", choices=["scripted", "claude", "ollama"], required=True)
     p.add_argument("--condition", default="A", help="A, B or A,B (A = no cache, B = cache)")
     p.add_argument("--seeds", type=int, default=3)
     p.add_argument("--split", choices=["dev", "heldout", "all"], default="dev")
@@ -29,12 +31,16 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=DEFAULT_OUT)
     p.add_argument("--max-usd", type=float, default=5.0)
     p.add_argument("--max-tasks", type=int, default=None)
-    p.add_argument("--model", default=None, help="claude model id (default: $UKAI_AGENT_MODEL)")
+    p.add_argument(
+        "--model",
+        default=None,
+        help="model id (claude: $UKAI_AGENT_MODEL; ollama: $UKAI_OLLAMA_MODEL)",
+    )
     p.add_argument("--max-wall-ms", type=int, default=120_000, help="per-query wall limit")
     p.add_argument("--tasks", default=None, help="tasks.json override")
 
     p = sub.add_parser("estimate", help="print a cost estimate; makes no API calls")
-    p.add_argument("--agent", choices=["claude"], default="claude")
+    p.add_argument("--agent", choices=["claude", "ollama"], default="claude")
     p.add_argument("--seeds", type=int, default=3)
     p.add_argument("--conditions", default="A,B")
     p.add_argument("--split", choices=["dev", "heldout", "all"], default="all")
@@ -65,8 +71,64 @@ def _engine_factory(db: str):
     return make
 
 
+def _ollama_check(model: str, host: str) -> str | None:
+    """Error message if the server is unreachable or the model is not installed."""
+    try:
+        installed = ollama_agent.list_models(host)
+    except (OSError, ValueError) as e:
+        return (
+            f"Ollama is not reachable at {host} ({type(e).__name__}: {e}). "
+            "Is `ollama serve` running?"
+        )
+    if not ollama_agent.model_installed(model, installed):
+        return f"Ollama model {model!r} is not installed at {host}; installed: {sorted(installed)}"
+    return None
+
+
+def _ollama_tokens_per_s(model: str, host: str) -> float | None:
+    """One tiny live call; generation tokens per second, or None if it can't be measured."""
+    try:
+        r = ollama_agent.http_post(
+            f"{host}/api/generate",
+            {
+                "model": model,
+                "stream": False,
+                "prompt": "Count from 1 to 40, separated by spaces.",
+                "options": {"temperature": 0, "num_predict": 64},
+            },
+            120,
+        )
+        n, ns = int(r["eval_count"]), int(r["eval_duration"])
+        return n / (ns / 1e9) if n and ns else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _estimate_ollama(a: argparse.Namespace, tasks: list[dict]) -> int:
+    model = a.model or ollama_agent.default_model()
+    host = ollama_agent.normalize_host(ollama_agent.default_host())
+    conds = _conditions(a.conditions)
+    runs = len(tasks) * a.seeds * len(conds)
+    print(f"ollama:{model} is free (local): cost $0. Runs = {runs}.")
+    err = _ollama_check(model, host)
+    tps = None if err else _ollama_tokens_per_s(model, host)
+    if tps is None:
+        print(f"Wall time: unknown ({err or 'could not measure tokens/s'}).")
+        return 0
+    out_tok = harness.EST_OUT_PER_TURN * harness.EST_TURNS * runs
+    secs = out_tok / tps
+    print(
+        f"Measured generation speed: {tps:.1f} tokens/s (one tiny live call). Using the "
+        f"harness output-token assumption ({out_tok:,} tokens), generation alone is about "
+        f"{secs / 60:.0f} min; prompt processing and queries are extra, so treat as a lower bound."
+    )
+    return 0
+
+
 def cmd_estimate(a: argparse.Namespace) -> int:
     tasks = harness.select_tasks(harness.load_tasks(a.tasks), a.split, a.max_tasks)
+    if a.agent == "ollama":
+        return _estimate_ollama(a, tasks)
     if a.model and a.model not in PRICES:
         print(f"unknown model {a.model!r}; known: {sorted(PRICES)}", file=sys.stderr)
         return 2
@@ -106,6 +168,23 @@ def cmd_run(a: argparse.Namespace) -> int:
 
         def agent_factory(seed: int):
             return lambda: ClaudeAgent(client, model=model, meter=meter)
+    elif a.agent == "ollama":
+        name = a.model or ollama_agent.default_model()
+        host = ollama_agent.normalize_host(ollama_agent.default_host())
+        err = _ollama_check(name, host)
+        if err:
+            print(err, file=sys.stderr)
+            return 3
+        model = f"ollama:{name}"
+        print("cost: $0 (local)")
+        if a.workers > 1:
+            print(
+                f"WARNING: --workers {a.workers} with Ollama: it serializes requests, so "
+                "wall times will reflect queueing."
+            )
+
+        def agent_factory(seed: int):
+            return lambda: OllamaAgent(model=name, host=host)
     else:
         row_cap = 10_000  # simulated agent submits the exact reference result
 

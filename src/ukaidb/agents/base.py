@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-Stop = Literal["submitted", "max_turns", "error", "budget"]
+Stop = Literal["submitted", "max_turns", "error", "budget", "no_submit"]
 
 
 @dataclass

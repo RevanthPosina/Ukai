@@ -34,6 +34,8 @@ EST_IN_BASE = 2500
 EST_IN_PER_TURN = 600
 EST_OUT_PER_TURN = 300
 
+REAL_AGENTS = ("claude", "ollama")
+
 EngineFactory = Callable[[Path, bool], AgentEngine]  # (state_dir, cache_enabled)
 CheckFn = Callable[[dict, Any], Any]  # -> object with .correct, .reason
 
@@ -231,7 +233,7 @@ def run_benchmark(
         "run_id": run_id,
         "agent": agent_kind,
         "model": model,
-        "simulated": agent_kind != "claude",
+        "simulated": agent_kind not in REAL_AGENTS,
         "conditions": conditions,
         "seeds": seeds,
         "workers": workers,
@@ -301,6 +303,12 @@ def _dup_pct(rows: list[dict], key: str) -> float | None:
     return 100.0 * dup / n if n else None
 
 
+def _llm_cost(model: str, tin: int, tout: int) -> float | None:
+    if model.startswith("ollama:"):
+        return 0.0  # local model: free
+    return cost_usd(model, tin, tout) if model in PRICES else None
+
+
 def seed_metrics(
     seed_dir: Path, tasks_by_id: dict[str, dict], check: CheckFn, model: str | None
 ) -> dict[str, Any]:
@@ -355,7 +363,7 @@ def seed_metrics(
             llm_input_tokens_per_solved=tin / solved if solved else None,
             llm_output_tokens_per_solved=tout / solved if solved else None,
             llm_turns_per_solved=turns / solved if solved else None,
-            llm_cost_usd=cost_usd(model, tin, tout) if model in PRICES else None,
+            llm_cost_usd=_llm_cost(model, tin, tout),
         )
     m["per_task"] = verdicts
     return m
@@ -389,8 +397,9 @@ def build_report(
     tasks = tasks if tasks is not None else load_tasks()
     by_id = {t["id"]: t for t in tasks}
     check = check or default_check
-    model = meta.get("model") if meta["agent"] == "claude" else None
-    label = f"REAL ({model})" if meta["agent"] == "claude" else "SIMULATED"
+    real = meta["agent"] in REAL_AGENTS
+    model = meta.get("model") if real else None
+    label = f"REAL ({model})" if real else "SIMULATED"
     conds: dict[str, Any] = {}
     for cond in meta["conditions"]:
         dirs = sorted((run_dir / cond).glob("seed*"), key=lambda p: int(p.name[4:]))
