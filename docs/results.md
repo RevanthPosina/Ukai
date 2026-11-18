@@ -204,3 +204,25 @@ Reading:
 - S issued 12% fewer queries per attempt, with -1.5% input and -8% output tokens. With fewer queries there were fewer repeats, so the cache hit rate fell and scan rows rose 19%. Single seed: treat these as noise-level until held out.
 - No tuning target, so tuning stops here (0 further rounds). Held-out is run once next.
 - Estimator: with LIMIT-aware estimates the real-workload p90 error is 0.9 (target was < 5x).
+
+## Phase 3 held-out evaluation (2026-11-18): REAL agent, Claude Haiku, B vs S, run once
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition B,S --seeds 1 --attempts 10 --split heldout --workers 4 --db data/real.duckdb --out data/runs --max-usd 1` (run dir `data/runs/20261118-113731-8469`). LLM spend: $0.2092. Held-out tasks T21-T30 were never used for tuning. 1 seed, 100 attempts per condition.
+
+| metric | B (cache) | S (cache + scorecard) |
+|---|---|---|
+| tasks solved (any attempt) | 10 / 10 | 10 / 10 |
+| attempt success % | 94 | 95 (two-proportion z = 0.31, p = 0.76) |
+| scan rows / attempt | 3,477,371 | 4,973,995 |
+| queries / attempt | 1.10 | 1.21 |
+| cache hit rate | 0.645 | 0.563 |
+| LLM input tokens / solved task (10 attempts) | 84,409 | 87,390 |
+| LLM output tokens / solved task | 3,762 | 3,727 |
+| LLM cost USD | 0.103 | 0.106 |
+| queries with any warning % | 11.8 | 11.8 |
+| estimator error median / p90 | 0.78 / 1.88 | 0.78 / 0.93 |
+
+Reading (negative result):
+- The scorecard did not help. Accuracy is unchanged (95 vs 94, not significant). S issued 10% more queries, used 3.5% more input tokens, and scanned 43% more rows, because fewer repeats meant fewer cache hits.
+- Every warning was a false positive. All 27 were `cross_join`, on T28 (CTEs with scalar subqueries) and T30 (several COUNT(DISTINCT) in one SELECT). DuckDB combines those single-row aggregates with a CROSS_PRODUCT operator, so the lint fired on correct, cheap SQL. S agents "fixed" warned queries 100% of the time, i.e. they reworked correct SQL because of a bad warning. That likely explains part of S's extra queries.
+- The held-out result stands as measured. The lint fix was found on held-out data, so re-running held-out after it would be tuning on the test set.
