@@ -190,7 +190,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         meter = SpendMeter(model, a.max_usd)
         import anthropic
 
-        client = anthropic.Anthropic()
+        client = anthropic.Anthropic(max_retries=10)  # parallel attempts hit rate limits
 
         def agent_factory(seed: int):
             return lambda: ClaudeAgent(client, model=model, meter=meter)
