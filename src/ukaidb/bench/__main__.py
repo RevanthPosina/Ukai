@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -38,6 +39,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--max-wall-ms", type=int, default=120_000, help="per-query wall limit")
     p.add_argument("--tasks", default=None, help="tasks.json override")
+    p.add_argument("--attempts", type=int, default=1, help="parallel attempts per task")
 
     p = sub.add_parser("estimate", help="print a cost estimate; makes no API calls")
     p.add_argument("--agent", choices=["claude", "ollama"], default="claude")
@@ -47,6 +49,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--max-tasks", type=int, default=None)
     p.add_argument("--model", default=None)
     p.add_argument("--tasks", default=None)
+    p.add_argument("--attempts", type=int, default=1, help="parallel attempts per task")
+
+    p = sub.add_parser("subplans", help="physical sub-plan redundancy for a finished run")
+    p.add_argument("--run", required=True)
+    p.add_argument("--db", default=DEFAULT_DB)
+    p.add_argument("--json", action="store_true")
 
     p = sub.add_parser("report", help="metrics for a finished run")
     p.add_argument("--run", required=True)
@@ -118,7 +126,7 @@ def _estimate_ollama(a: argparse.Namespace, tasks: list[dict]) -> int:
     model = a.model or ollama_agent.default_model()
     host = ollama_agent.normalize_host(ollama_agent.default_host())
     conds = _conditions(a.conditions)
-    runs = len(tasks) * a.seeds * len(conds)
+    runs = len(tasks) * a.seeds * len(conds) * a.attempts
     print(f"ollama:{model} is free (local): cost $0. Runs = {runs}.")
     err = _ollama_check(model, host)
     tps = None if err else _ollama_tokens_per_s(model, host)
@@ -136,17 +144,25 @@ def _estimate_ollama(a: argparse.Namespace, tasks: list[dict]) -> int:
 
 
 def cmd_estimate(a: argparse.Namespace) -> int:
+    if a.attempts < 1:
+        raise SystemExit("--attempts must be >= 1")
     tasks = harness.select_tasks(harness.load_tasks(a.tasks), a.split, a.max_tasks)
     if a.agent == "ollama":
         return _estimate_ollama(a, tasks)
     if a.model and a.model not in PRICES:
         print(f"unknown model {a.model!r}; known: {sorted(PRICES)}", file=sys.stderr)
         return 2
-    print(harness.estimate_text(len(tasks), a.seeds, _conditions(a.conditions), a.model))
+    print(
+        harness.estimate_text(
+            len(tasks), a.seeds, _conditions(a.conditions), a.model, attempts=a.attempts
+        )
+    )
     return 0
 
 
 def cmd_run(a: argparse.Namespace) -> int:
+    if a.attempts < 1:
+        raise SystemExit("--attempts must be >= 1")
     conds = _conditions(a.condition)
     tasks = harness.select_tasks(harness.load_tasks(a.tasks), a.split, a.max_tasks)
     meter: SpendMeter | None = None
@@ -164,8 +180,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 3
-        print(harness.estimate_text(len(tasks), a.seeds, conds, model))
-        est = harness.estimate_cost(model, len(tasks), a.seeds, len(conds))["usd"]
+        print(harness.estimate_text(len(tasks), a.seeds, conds, model, attempts=a.attempts))
+        est = harness.estimate_cost(model, len(tasks), a.seeds, len(conds), a.attempts)["usd"]
         if est > a.max_usd:
             print(
                 f"WARNING: estimate ${est:.2f} exceeds --max-usd ${a.max_usd:.2f}; "
@@ -214,6 +230,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         meter=meter,
         row_cap=row_cap,
         max_wall_ms=a.max_wall_ms,
+        attempts=a.attempts,
         extra_meta={"split": a.split, "db": a.db, "max_usd": a.max_usd if meter else None},
     )
     print(f"run dir: {run_dir}")
@@ -229,9 +246,22 @@ def cmd_report(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_subplans(a: argparse.Namespace) -> int:
+    from ukaidb.bench import subplans
+
+    result = subplans.analyze_run(a.run, a.db)
+    print(json.dumps(result, indent=2) if a.json else subplans.format_table(result))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
-    return {"run": cmd_run, "estimate": cmd_estimate, "report": cmd_report}[a.cmd](a)
+    return {
+        "run": cmd_run,
+        "estimate": cmd_estimate,
+        "report": cmd_report,
+        "subplans": cmd_subplans,
+    }[a.cmd](a)
 
 
 if __name__ == "__main__":

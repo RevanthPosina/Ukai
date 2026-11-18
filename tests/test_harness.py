@@ -209,3 +209,67 @@ def test_cli_estimate_and_scripted_run(tmp_path, capsys):
     assert main(["report", "--run", str(run_dir), "--tasks", str(tf)]) == 0
     assert "SIMULATED" in capsys.readouterr().out
     assert (run_dir / "report.json").exists()
+
+
+def test_attempts_run_concurrently_and_are_recorded(tmp_path):
+    run_dir = run_bench(tmp_path, conds=("B",), attempts=3)
+    assert json.loads((run_dir / "meta.json").read_text())["attempts"] == 3
+    for k in range(2):
+        recs = [json.loads(x) for x in (run_dir / "B" / f"seed{k}" / "records.jsonl").open()]
+        assert len(recs) == 9
+        assert {(r["task_id"], r["attempt"]) for r in recs} == {
+            (t["id"], i) for t in TASKS for i in range(3)
+        }
+        assert len({r["agent_id"] for r in recs}) == 9
+        assert all(r["agent_id"] == f"B-s{k}-{r['task_id']}-a{r['attempt']}" for r in recs)
+        log = [json.loads(x) for x in (run_dir / "B" / f"seed{k}" / "query_log.jsonl").open()]
+        assert {r["agent_id"] for r in log} == {r["agent_id"] for r in recs}
+    rep = harness.build_report(run_dir, TASKS, stub_check)
+    assert rep["attempts"] == 3
+    m = rep["conditions"]["B"]["mean"]
+    assert m["tasks_attempted"] == 3 and m["tasks_solved"] == 3
+    assert m["attempt_success_pct"] == 100
+    assert "attempt success %" in harness.format_report(rep)
+    assert "scan rows / attempt" in harness.format_report(rep)
+
+
+def test_attempts_one_is_unchanged(tmp_path):
+    run_dir = run_bench(tmp_path, conds=("A",))
+    assert json.loads((run_dir / "meta.json").read_text())["attempts"] == 1
+    recs = [json.loads(x) for x in (run_dir / "A" / "seed0" / "records.jsonl").open()]
+    assert {r["agent_id"] for r in recs} == {f"A-s0-{t['id']}" for t in TASKS}
+    assert {r["attempt"] for r in recs} == {0}
+    rep = harness.build_report(run_dir, TASKS, stub_check)
+    assert "attempt_success_pct" not in rep["conditions"]["A"]["mean"]
+    assert "attempt success" not in harness.format_report(rep)
+
+
+def test_attempt_success_counts_partial_success(tmp_path):
+    d = tmp_path / "A" / "seed0"
+    d.mkdir(parents=True)
+    base = dict(
+        task_id="F1", seed=0, condition="A", answer=1, submitted=True, stop="submitted",
+        turns=1, input_tokens=0, output_tokens=0, queries=1, error=None, wall_s=0.1,
+        skipped=False,
+    )  # fmt: skip
+    recs = [
+        {**base, "agent_id": f"A-s0-F1-a{i}", "attempt": i, "answer": 1 if i == 2 else None}
+        for i in range(4)
+    ]
+    recs = [{**r, "submitted": r["answer"] is not None} for r in recs]
+    (d / "records.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+    m = harness.seed_metrics(d, {"F1": TASKS[0]}, stub_check, None)
+    assert m["tasks_attempted"] == 1 and m["tasks_solved"] == 1
+    assert m["attempt_success_pct"] == pytest.approx(25.0)
+    assert m["solve_rate"] == 1.0
+
+
+def test_cli_estimate_multiplies_attempts(tmp_path, capsys):
+    tf = tmp_path / "tasks.json"
+    tf.write_text(json.dumps(TASKS))
+    args = ["estimate", "--seeds", "3", "--conditions", "A,B", "--tasks", str(tf)]
+    assert main([*args, "--attempts", "3"]) == 0
+    assert "3 tasks x 3 seeds x 2 conditions (A,B) x 3 attempts = 54." in capsys.readouterr().out
+    one = harness.estimate_cost("claude-haiku-5-5", 3, 3, 2)
+    three = harness.estimate_cost("claude-haiku-5-5", 3, 3, 2, attempts=3)
+    assert three["agent_runs"] == 3 * one["agent_runs"] == 54

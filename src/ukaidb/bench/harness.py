@@ -56,11 +56,11 @@ def select_tasks(tasks: list[dict], split: str, max_tasks: int | None = None) ->
 
 
 def estimate_cost(
-    model: str, n_tasks: int, seeds: int, n_conditions: int
+    model: str, n_tasks: int, seeds: int, n_conditions: int, attempts: int = 1
 ) -> dict[str, float | int | str]:
     in_tok = sum(EST_IN_BASE + EST_IN_PER_TURN * t for t in range(1, EST_TURNS + 1))
     out_tok = EST_OUT_PER_TURN * EST_TURNS
-    runs = n_tasks * seeds * n_conditions
+    runs = n_tasks * seeds * n_conditions * attempts
     return {
         "model": model,
         "agent_runs": runs,
@@ -70,7 +70,13 @@ def estimate_cost(
     }
 
 
-def estimate_text(n_tasks: int, seeds: int, conditions: list[str], model: str | None) -> str:
+def estimate_text(
+    n_tasks: int,
+    seeds: int,
+    conditions: list[str],
+    model: str | None,
+    attempts: int = 1,
+) -> str:
     models = [model] if model else sorted(PRICES)
     lines = [
         "Cost estimate (no API calls made).",
@@ -78,10 +84,12 @@ def estimate_text(n_tasks: int, seeds: int, conditions: list[str], model: str | 
         f"{EST_IN_BASE} + {EST_IN_PER_TURN}*turn; output {EST_OUT_PER_TURN} tokens per turn; "
         "no prompt caching; list prices below ($ per million tokens in/out).",
         f"Runs = {n_tasks} tasks x {seeds} seeds x {len(conditions)} conditions "
-        f"({','.join(conditions)}) = {n_tasks * seeds * len(conditions)}.",
+        f"({','.join(conditions)})"
+        + (f" x {attempts} attempts" if attempts > 1 else "")
+        + f" = {n_tasks * seeds * len(conditions) * attempts}.",
     ]
     for m in models:
-        e = estimate_cost(m, n_tasks, seeds, len(conditions))
+        e = estimate_cost(m, n_tasks, seeds, len(conditions), attempts)
         pin, pout = PRICES[m]
         lines.append(
             f"  {m} (${pin}/${pout}): {e['input_tokens']:,} in + {e['output_tokens']:,} out "
@@ -109,6 +117,7 @@ class TaskRecord:
     error: str | None
     wall_s: float
     skipped: bool = False
+    attempt: int = 0
 
 
 def _call_solve(agent: Any, task: dict, toolbox: ToolBox) -> Any:
@@ -128,15 +137,18 @@ def run_seed(
     meter: SpendMeter | None = None,
     row_cap: int = 50,
     max_wall_ms: int | None = None,
+    attempts: int = 1,
 ) -> list[TaskRecord]:
-    """Run all tasks for one seed on one shared engine with `workers` threads."""
-    order = list(tasks)
+    """Run all tasks for one seed on one shared engine with `workers` threads. Each task runs
+    `attempts` times concurrently (parallel attempts on the same task share the engine)."""
+    order = [(t, i) for t in tasks for i in range(attempts)]
     random.Random(seed).shuffle(order)  # same order for A and B at a given seed
     records: list[TaskRecord] = []
     mu = threading.Lock()
 
-    def work(task: dict) -> None:
-        agent_id = f"{condition}-s{seed}-{task['id']}"
+    def work(pair: tuple[dict, int]) -> None:
+        task, attempt = pair
+        agent_id = f"{condition}-s{seed}-{task['id']}" + (f"-a{attempt}" if attempts > 1 else "")
         if meter is not None and meter.exceeded:
             rec = TaskRecord(
                 task["id"],
@@ -153,6 +165,7 @@ def run_seed(
                 "skipped: spend cap reached",
                 0.0,
                 skipped=True,
+                attempt=attempt,
             )
         else:
             t0 = time.perf_counter()
@@ -174,6 +187,7 @@ def run_seed(
                     r.queries,
                     r.error,
                     time.perf_counter() - t0,
+                    attempt=attempt,
                 )
             except Exception as e:
                 rec = TaskRecord(
@@ -190,6 +204,7 @@ def run_seed(
                     0,
                     f"{type(e).__name__}: {e}",
                     time.perf_counter() - t0,
+                    attempt=attempt,
                 )
             finally:
                 engine.close_session(session)
@@ -202,9 +217,11 @@ def run_seed(
     wall = time.perf_counter() - t0
     seed_dir.mkdir(parents=True, exist_ok=True)
     with open(seed_dir / "records.jsonl", "w") as f:
-        for r in sorted(records, key=lambda r: r.task_id):
+        for r in sorted(records, key=lambda r: (r.task_id, r.attempt)):
             f.write(json.dumps(asdict(r), default=str) + "\n")
-    (seed_dir / "seed.json").write_text(json.dumps({"wall_s": wall, "tasks": len(tasks)}))
+    (seed_dir / "seed.json").write_text(
+        json.dumps({"wall_s": wall, "tasks": len(tasks), "attempts": attempts})
+    )
     return records
 
 
@@ -224,6 +241,7 @@ def run_benchmark(
     row_cap: int = 50,
     max_wall_ms: int | None = None,
     extra_meta: dict | None = None,
+    attempts: int = 1,
 ) -> Path:
     conditions = list(conditions)
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
@@ -236,6 +254,7 @@ def run_benchmark(
         "simulated": agent_kind not in REAL_AGENTS,
         "conditions": conditions,
         "seeds": seeds,
+        "attempts": attempts,
         "workers": workers,
         "task_ids": [t["id"] for t in tasks],
         "max_wall_ms": max_wall_ms,
@@ -260,6 +279,7 @@ def run_benchmark(
                     meter=meter,
                     row_cap=row_cap,
                     max_wall_ms=max_wall_ms,
+                    attempts=attempts,
                 )
             finally:
                 engine.close()
@@ -317,7 +337,9 @@ def seed_metrics(
     info_path = seed_dir / "seed.json"
     info = json.loads(info_path.read_text()) if info_path.exists() else {}
     attempted = [r for r in recs if not r["skipped"]]
+    multi = any(r.get("attempt", 0) > 0 for r in recs)
     verdicts: dict[str, dict] = {}
+    n_correct = 0
     for r in attempted:
         ok, why = False, "no answer submitted"
         if r["submitted"]:
@@ -326,9 +348,13 @@ def seed_metrics(
                 ok, why = bool(res.correct), str(res.reason)
             except Exception as e:  # a malformed answer is wrong, not a crash
                 ok, why = False, f"checker error: {type(e).__name__}: {e}"
-        verdicts[r["task_id"]] = {"correct": ok, "reason": why}
+        n_correct += ok
+        prev = verdicts.get(r["task_id"])
+        if prev is None or (ok and not prev["correct"]):
+            verdicts[r["task_id"]] = {"correct": ok, "reason": why}
     solved = sum(v["correct"] for v in verdicts.values())
-    n_att = len(attempted)
+    n_att = len(attempted)  # attempted records (one per attempt)
+    n_tasks = len(verdicts) if multi else n_att  # distinct tasks attempted
     executed = [r for r in log if r.get("outcome") == "executed"]
     scan = sum(r.get("actual_scan_rows") or 0 for r in executed)
     ok_rows = [r for r in log if r.get("outcome") in ("executed", "cache_hit", "deduped")]
@@ -344,8 +370,8 @@ def seed_metrics(
     llm = model is not None
     m: dict[str, Any] = {
         "tasks_solved": solved,
-        "tasks_attempted": n_att,
-        "solve_rate": solved / n_att if n_att else None,
+        "tasks_attempted": n_tasks,
+        "solve_rate": solved / n_tasks if n_tasks else None,
         "scan_rows_total": scan,
         "scan_rows_per_task": scan / n_att if n_att else None,
         "queries_per_task": len(log) / n_att if n_att else None,
@@ -356,6 +382,8 @@ def seed_metrics(
         "est_error_median": statistics.median(errs) if errs else None,
         "est_error_p90": _pct(errs, 0.9),
     }
+    if multi:
+        m["attempt_success_pct"] = 100.0 * n_correct / n_att if n_att else None
     if llm:
         m.update(
             llm_input_tokens=tin,
@@ -413,6 +441,7 @@ def build_report(
         "agent": meta["agent"],
         "label": label,
         "model": model,
+        "attempts": meta.get("attempts", 1),
         "spent_usd": meta.get("spent_usd"),
         "conditions": conds,
     }
@@ -423,6 +452,7 @@ def build_report(
 _ROWS = [
     ("tasks_solved", "tasks solved"),
     ("tasks_attempted", "tasks attempted"),
+    ("attempt_success_pct", "attempt success %"),
     ("scan_rows_total", "scan rows (total)"),
     ("scan_rows_per_task", "scan rows / task"),
     ("queries_per_task", "queries / task"),
@@ -439,6 +469,9 @@ _ROWS = [
 ]
 
 
+_PER_ATTEMPT = ("scan_rows_per_task", "queries_per_task")
+
+
 def _fmt(v: float | None) -> str:
     if v is None:
         return "n/a"
@@ -453,7 +486,8 @@ def format_report(report: dict[str, Any]) -> str:
     out = [
         f"# Bench report {report['run_id']}",
         "",
-        f"Agent: {report['agent']} | {report['label']}",
+        f"Agent: {report['agent']} | {report['label']}"
+        + (f" | {report['attempts']} attempts per task" if report.get("attempts", 1) > 1 else ""),
         "Values are mean (stdev) across seeds; "
         + ", ".join(f"{c}: {conds[c]['seeds']} seeds" for c in names)
         + ".",
@@ -462,8 +496,11 @@ def format_report(report: dict[str, Any]) -> str:
         "|---|" + "---|" * len(names),
     ]
     for key, label in _ROWS:
-        if not any(conds[c]["mean"].get(key) is not None for c in names) and key.startswith("llm"):
+        none = not any(conds[c]["mean"].get(key) is not None for c in names)
+        if none and (key.startswith("llm") or key == "attempt_success_pct"):
             continue
+        if report.get("attempts", 1) > 1 and key in _PER_ATTEMPT:
+            label = label.replace("/ task", "/ attempt")
         cells = [
             f"{_fmt(conds[c]['mean'].get(key))} ({_fmt(conds[c]['stdev'].get(key))})" for c in names
         ]
