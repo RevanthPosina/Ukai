@@ -3,7 +3,11 @@ name = "ukaidb"
 version = "0.1.0"
 description = "Agent-aware control layer over an embedded columnar engine"
 requires-python = ">=3.11"
-dependencies = ["duckdb>=1.1", "pyarrow>=15"]
+dependencies = [
+    "anthropic>=2.10.0",
+    "duckdb>=1.1",
+    "pyarrow>=15",
+]
 
 [project.scripts]
 ukai = "ukaidb.server.cli:main"
@@ -21,6 +25,7 @@ packages = ["src/ukaidb"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["real_data: needs data/real.duckdb (run python -m ukaidb.bench.datasets)"]
 
 [tool.ruff]
 line-length = 100
