@@ -208,3 +208,134 @@ def test_cli_json(tmp_path, con, capsys):
     assert main(["replay", "--run", str(run), "--condition", "A", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["A"]["mean"]["exact"] == 1
+
+
+# --- "filter" and "rollup" rules ------------------------------------------------------------
+
+
+@pytest.fixture()
+def ncon():
+    c = duckdb.connect(":memory:")
+    c.execute(
+        "CREATE TABLE u AS SELECT i AS id, i % 4 AS g, i % 3 AS h, "
+        "CASE WHEN i % 7 = 0 THEN NULL ELSE (i * 7) % 11 + 0.5 END AS v, "
+        "TIMESTAMP '2024-01-01 00:00:00' + to_days(i) AS ts FROM range(80) r(i)"
+    )
+    yield c
+    c.close()
+
+
+def plan_run(con, planner, q_sql: str, c_sql: str):
+    """verdict (derived_*) if the planner derives Q from C, else the planner's str/None."""
+    q, c = R.analyze(q_sql), R.analyze(c_sql)
+    assert q.ok and c.ok, (q.reason, c.reason)
+    plan = planner(q, c)
+    if not isinstance(plan, R.Plan):
+        return plan
+    actual = _table(con, q_sql)
+    derived = R.run_rewrite(plan.build(actual.column_names), _table(con, c_sql))
+    return R.verify(q, derived, actual, R.TOLERANCE[plan.rule])
+
+
+C_FINE = (
+    "SELECT g, h, count(*) AS n, count(v) AS cv, sum(v) AS sv, min(v) AS lo, max(v) AS hi "
+    "FROM u GROUP BY g, h"
+)
+
+
+def test_rollup_count_sum_min_max_avg(ncon):
+    q = (
+        "SELECT g, count(*) AS n, count(v) AS cv, sum(v) AS s, min(v) AS lo, max(v) AS hi, "
+        "avg(v) AS a FROM u GROUP BY g ORDER BY g"
+    )
+    assert plan_run(ncon, R.plan_rollup, q, C_FINE) == "derived_ok"
+
+
+def test_rollup_global_aggregate(ncon):
+    q = "SELECT count(*) AS n, sum(v) AS s, avg(v) AS a FROM u"
+    assert plan_run(ncon, R.plan_rollup, q, C_FINE) == "derived_ok"
+
+
+def test_rollup_avg_needs_count_of_x(ncon):
+    # count(*) over-counts NULL rows of v, so avg(v) must not be rebuilt from it
+    c = "SELECT g, h, count(*) AS n, sum(v) AS sv FROM u GROUP BY g, h"
+    q = "SELECT g, avg(v) AS a FROM u GROUP BY g"
+    res = plan_run(ncon, R.plan_rollup, q, c)
+    assert isinstance(res, str) and "avg" in res
+
+
+def test_rollup_count_distinct_not_derivable(ncon):
+    c = "SELECT g, h, count(DISTINCT v) AS d FROM u GROUP BY g, h"
+    q = "SELECT g, count(DISTINCT v) AS d FROM u GROUP BY g"
+    res = plan_run(ncon, R.plan_rollup, q, c)
+    assert isinstance(res, str) and "DISTINCT" in res
+
+
+def test_rollup_expression_over_aggregates_not_derivable(ncon):
+    q = "SELECT g, 100.0 * sum(v) / count(*) AS pct FROM u GROUP BY g"
+    res = plan_run(ncon, R.plan_rollup, q, C_FINE)
+    assert isinstance(res, str) and "expression over aggregates" in res
+
+
+def test_rollup_same_keys_not_a_rollup(ncon):
+    q = "SELECT g, h, sum(v) AS s FROM u GROUP BY g, h"
+    assert plan_run(ncon, R.plan_rollup, q, C_FINE) is None
+
+
+def test_rollup_global_count_over_empty_cache_is_zero(ncon):
+    c = "SELECT g, count(*) AS n FROM u WHERE id < 0 GROUP BY g"
+    q = "SELECT count(*) AS n FROM u WHERE id < 0"
+    assert _table(ncon, c).num_rows == 0
+    plan = R.plan_rollup(R.analyze(q), R.analyze(c))
+    assert isinstance(plan, R.Plan)
+    actual = _table(ncon, q)
+    derived = R.run_rewrite(plan.build(actual.column_names), _table(ncon, c))
+    assert derived.to_pylist() == [{"n": 0}] == actual.to_pylist()
+
+
+def test_filter_on_group_key_of_aggregated_c(ncon):
+    c = "SELECT g, count(*) AS n, sum(v) AS s FROM u GROUP BY g"
+    q = "SELECT g, count(*) AS n FROM u WHERE g >= 2 AND g <> 3 GROUP BY g ORDER BY g"
+    assert plan_run(ncon, R.plan_filter, q, c) == "derived_ok"
+
+
+def test_filter_on_non_output_column_not_derivable(ncon):
+    res = plan_run(ncon, R.plan_filter, "SELECT id FROM u WHERE g = 1", "SELECT id, v FROM u")
+    assert isinstance(res, str) and "not on C output columns" in res
+
+
+def test_filter_on_non_key_of_aggregated_c_not_derivable(ncon):
+    c = "SELECT date_trunc('month', ts) AS m, count(*) AS n FROM u GROUP BY 1"
+    q = (
+        "SELECT date_trunc('month', ts) AS m, count(*) AS n FROM u "
+        "WHERE ts >= '2024-02-01' GROUP BY 1"
+    )
+    res = plan_run(ncon, R.plan_filter, q, c)
+    assert isinstance(res, str) and "group keys" in res
+
+
+def test_filter_non_aggregated_c(ncon):
+    c = "SELECT id, g, v FROM u WHERE id > 5"
+    q = "SELECT id, v FROM u WHERE id > 5 AND g = 2 AND v IS NOT NULL ORDER BY id DESC"
+    assert plan_run(ncon, R.plan_filter, q, c) == "derived_ok"
+
+
+def test_filter_plus_rollup(ncon):
+    q = "SELECT g, sum(v) AS s, count(*) AS n FROM u WHERE h = 1 GROUP BY g ORDER BY g"
+    assert plan_run(ncon, R.plan_filter_rollup, q, C_FINE) == "derived_ok"
+    assert plan_run(ncon, R.plan_filter, q, C_FINE) is None
+
+
+def test_rule_precedence_and_per_rule_counts(tmp_path, ncon):
+    queries = [
+        C_FINE,
+        "SELECT g, sum(v) AS s FROM u GROUP BY g",  # rollup
+        "SELECT g, sum(v) AS s FROM u WHERE h = 1 GROUP BY g",  # filter+rollup
+        "SELECT g, h, count(*) AS n FROM u WHERE h = 2 GROUP BY g, h",  # filter
+    ]
+    run = _write_run(tmp_path, ncon, queries)
+    res = R.replay_run(run, ["A"])["A"]
+    rules = res["mean"]["rules"]
+    assert [rules[r]["ok"] for r in R.RULES] == [0, 1, 1, 1]
+    assert res["derived_wrong"] == []
+    assert res["mean"]["miss"] == 1 and res["mean"]["miss_project_only"] == 4

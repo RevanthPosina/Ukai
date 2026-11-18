@@ -42,3 +42,4 @@ One line each: decision, why, date.
 - Local agent via Ollama (stdlib HTTP, no new dep), same system prompt/tools/row cap/max_turns as ClaudeAgent; temperature 0, so seeds only reorder tasks. Results labeled REAL (ollama:<model>) and reported apart from Claude. 2026-11-17
 - Phase 2 verdict revised to GO, re-scoped: reuse targets parallel-attempt (fan-out) workloads; pools and cost guardrails become co-equal pillars. Evidence: docs/results.md 10-attempt Haiku run. 2026-11-18
 - Derivation cache: rename/subset/LIMIT-prefix/reorder rule, verified offline (+10 pts hit rate, +9% rows saved, 0 wrong). Roll-up and filter subsumption deferred until the replay shows them worth the risk. 2026-11-18
+- Filter and roll-up derivation measured at 0 hits on the 10-attempt logs, so they are not built into the engine. Engine derivation = project rule only. Revisit (incl. date-aligned range filters) if a drill-down workload shows them. 2026-11-18

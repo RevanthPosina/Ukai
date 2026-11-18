@@ -162,3 +162,22 @@ Reading:
 - Typical wins: LIMIT 5 from a cached LIMIT 10 on the same order; renamed output columns; `hour(x)` vs `extract(hour FROM x)`; column subsets.
 - Top remaining miss reasons (A): no related earlier query (14), same query except GROUP BY (9), same except WHERE (8), same core but Q needs columns C lacks (7). Roll-up re-aggregation and filter subsumption are the next rules worth measuring; they carry more correctness risk.
 - 1 seed, one model, 10 tasks.
+
+## Riskier derivation rules: filter and roll-up (2026-11-18): offline replay, no LLM calls
+
+Command: `uv run python -m ukaidb.bench replay --run data/runs/20261118-104314-69bb --condition A,B`.
+Rules added to bench/replay.py, verified per rule against the real results (rel tol 1e-9 for project/filter, 1e-6 for re-aggregated values):
+- filter: Q's WHERE = C's WHERE plus extra conjuncts that touch only C's output columns (group keys if C is aggregated).
+- rollup: Q groups by a subset of C's keys; count/sum/min/max re-aggregate, avg = sum/count(x); count(DISTINCT), median and expressions over aggregates are not derivable.
+- filter+rollup: both.
+
+| stream | project (from earlier study) | filter | rollup | filter+rollup | wrong |
+|---|---|---|---|---|---|
+| A (128 queries) | 13 (10.2%) | 0 | 0 | 0 | 0 |
+| B (62 engine misses) | 7 (11.3%) | 0 | 0 | 0 | 0 |
+
+Reading:
+- On this workload, filter and roll-up add nothing. Queries differing only in GROUP BY group by unrelated things (month vs hour vs payment type), so there is nothing to roll up.
+- The commonest filter near-miss: a monthly summary with `WHERE pickup_at >= '2024-01-01' AND pickup_at < '2024-05-01'`, asked after the same summary without WHERE. It is derivable in principle, because the bounds align with the date_trunc('month') groups, but that needs range-alignment reasoning. The conservative rule rejects it, correctly.
+- Other blockers: count(DISTINCT ...), median, and ratios like 100*sum(..)/count(*) are not rebuildable from partial results.
+- 1 seed, one model, 10 tasks: a different workload (dashboards, drill-downs) could favour roll-up.
