@@ -55,9 +55,8 @@ def test_every_task_has_ground_truth():
 
 def test_ground_truth_metadata():
     assert GT["duckdb_version"]
-    assert (
-        GT["data_sha256"] == datasets.data_fingerprint() or not Path("data/raw/SHA256SUMS").exists()
-    )
+    if Path("data/raw/SHA256SUMS").exists():  # absent on CI and fresh clones
+        assert GT["data_sha256"] == datasets.data_fingerprint()
     assert all(len(v) == 64 for v in GT["data_sha256"].values())
 
 

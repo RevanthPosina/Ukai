@@ -66,10 +66,12 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--runs", nargs="+", required=True)
     p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--db", default=str(SRC), help="unsorted source database")
     a = p.parse_args(argv)
-    build_sorted()
+    src = Path(a.db)
+    build_sorted(src)
     sqls = logged_sql(a.runs)
-    base = duckdb.connect(str(SRC), read_only=True)
+    base = duckdb.connect(str(src), read_only=True)
     srt = duckdb.connect(str(SORTED), read_only=True)
     pairs = []
     for q in sqls:

@@ -1,4 +1,4 @@
-"""`python -m ukaidb.bench`: run | estimate | subplans | replay | engine-replay | report."""
+"""`python -m ukaidb.bench`: run, estimate, subplans, replay, engine-replay, report, reproduce."""
 
 from __future__ import annotations
 
@@ -73,6 +73,18 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--db", default=DEFAULT_DB)
     p.add_argument("--derive", choices=["on", "off", "both"], default="both")
     p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser(
+        "reproduce",
+        help="verify data, run the free studies, write a fresh report (never results.md)",
+    )
+    p.add_argument("--paid", action="store_true", help="also run the headline A,B,D benchmark")
+    p.add_argument("--max-usd", type=float, default=2.5)
+    p.add_argument("--out", default="docs/reproduced.md")
+    p.add_argument("--dry", action="store_true", help="print commands only; run nothing")
+    p.add_argument("--db", default=DEFAULT_DB)
+    p.add_argument("--raw-dir", default="data/raw")
+    p.add_argument("--runs-dir", default=DEFAULT_OUT)
 
     p = sub.add_parser("report", help="metrics for a finished run")
     p.add_argument("--run", required=True)
@@ -293,6 +305,20 @@ def cmd_engine_replay(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reproduce(a: argparse.Namespace) -> int:
+    from ukaidb.bench import reproduce
+
+    return reproduce.reproduce(
+        out=Path(a.out),
+        paid=a.paid,
+        max_usd=a.max_usd,
+        dry=a.dry,
+        db=a.db,
+        raw_dir=a.raw_dir,
+        runs_dir=a.runs_dir,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     return {
@@ -302,6 +328,7 @@ def main(argv: list[str] | None = None) -> int:
         "subplans": cmd_subplans,
         "replay": cmd_replay,
         "engine-replay": cmd_engine_replay,
+        "reproduce": cmd_reproduce,
     }[a.cmd](a)
 
 

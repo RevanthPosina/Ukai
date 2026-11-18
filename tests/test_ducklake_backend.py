@@ -11,6 +11,8 @@ from ukaidb.bench.synthetic import make_trips
 from ukaidb.engine.api import AgentEngine
 from ukaidb.engine.errors import UkaiError
 
+pytestmark = pytest.mark.ducklake
+
 N = 2_000
 COUNT = "SELECT count(*) AS n FROM trips"
 

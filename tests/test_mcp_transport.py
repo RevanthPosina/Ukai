@@ -7,6 +7,7 @@ import asyncio
 import json
 import sys
 
+import pytest
 from mcp import Client, StdioServerParameters
 
 from ukaidb import _name
@@ -15,6 +16,8 @@ from ukaidb.backend.ducklake import DuckLakeBackend
 from ukaidb.bench.synthetic import make_trips
 from ukaidb.engine.api import AgentEngine
 from ukaidb.server.mcp import TOOL_NAMES
+
+pytestmark = pytest.mark.ducklake
 
 N = 500
 

@@ -7,11 +7,14 @@ import json
 from types import SimpleNamespace
 
 import pyarrow as pa
+import pytest
 
 from ukaidb.agents.mcp_demo import render_markdown, run_demo
 from ukaidb.backend.ducklake import DuckLakeBackend
 from ukaidb.engine.api import AgentEngine
 from ukaidb.server.mcp import TOOL_NAMES
+
+pytestmark = pytest.mark.ducklake
 
 COUNT = "SELECT count(*) AS n FROM taxi WHERE total_amount < 0"
 

@@ -26,7 +26,10 @@ packages = ["src/ukaidb"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-markers = ["real_data: needs data/real.duckdb (run python -m ukaidb.bench.datasets)"]
+markers = [
+    "real_data: needs data/real.duckdb (run python -m ukaidb.bench.datasets)",
+    "ducklake: needs the DuckLake extension (downloaded at runtime, needs network)",
+]
 
 [tool.ruff]
 line-length = 100

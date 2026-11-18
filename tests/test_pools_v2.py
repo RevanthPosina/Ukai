@@ -14,6 +14,8 @@ from ukaidb.bench.synthetic import make_trips
 from ukaidb.engine.api import AgentEngine
 from ukaidb.engine.errors import UkaiError
 
+pytestmark = pytest.mark.ducklake
+
 N = 5_000
 COUNT = "SELECT count(*) AS n FROM trips"
 SUMF = "SELECT round(sum(fare), 6) AS f FROM trips"

@@ -18,6 +18,8 @@ from ukaidb.bench.synthetic import make_trips
 from ukaidb.engine.api import AgentEngine
 from ukaidb.server.mcp import TOOL_NAMES, UkaiTools, build_server
 
+pytestmark = pytest.mark.ducklake
+
 N = 2_000
 EXPECTED_TOOLS = {
     "run_query",
