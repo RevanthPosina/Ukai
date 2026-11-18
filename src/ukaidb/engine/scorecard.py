@@ -66,7 +66,9 @@ def lint(
     # raw-row read of a large table: aggregates over the whole table are legitimate
     if large and not features.has_where and not features.has_limit and not aggregated:
         out.append("full_scan_large_table")
-    if plan is not None and "CROSS_PRODUCT" in plan.operators:
+    # single-row sides (scalar subqueries, several COUNT(DISTINCT)s) are combined with cheap
+    # cross products by DuckDB; only a product of two multi-row inputs is a real cross join
+    if plan is not None and any(min(a, b) > 1 for a, b in plan.cross_products):
         out.append("cross_join")
     if large and features.select_star and not features.has_limit:
         out.append("select_star")

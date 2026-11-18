@@ -91,11 +91,20 @@ def _limit_of(extra: Any) -> int | None:
 
 
 def _walk_plan(
-    node: dict[str, Any], out: list[ScanNode], ops: list[str], cap: int | None = None
+    node: dict[str, Any],
+    out: list[ScanNode],
+    ops: list[str],
+    cap: int | None = None,
+    xps: list[tuple[int, int]] | None = None,
 ) -> None:
     name = str(node.get("name", "")).upper()
     extra = node.get("extra_info")
     ops.append(name)
+    kids = node.get("children", []) or []
+    if name == "CROSS_PRODUCT" and xps is not None and len(kids) == 2:
+        ests = [k.get("extra_info") for k in kids]
+        a, b = (_estimate(e) if isinstance(e, dict) else 0 for e in ests)
+        xps.append((a, b))
     if name in ("LIMIT", "STREAMING_LIMIT"):
         lim = _limit_of(extra)
         if lim is not None:
@@ -108,8 +117,8 @@ def _walk_plan(
             table = table[len(_DELTA_PREFIX) :]  # pool delta scans report as the base table
         est = _estimate(extra)
         out.append(ScanNode(table=table, est_rows=est if cap is None else min(est, cap)))
-    for child in node.get("children", []) or []:
-        _walk_plan(child, out, ops, cap)
+    for child in kids:
+        _walk_plan(child, out, ops, cap, xps)
 
 
 class DuckDBBackend:
@@ -196,13 +205,15 @@ class DuckDBBackend:
             cur.close()
         nodes: list[ScanNode] = []
         ops: list[str] = []
+        xps: list[tuple[int, int]] = []
         for root in plan:
-            _walk_plan(root, nodes, ops)
+            _walk_plan(root, nodes, ops, None, xps)
         return Plan(
             scan_nodes=tuple(nodes),
             est_rows=sum(n.est_rows for n in nodes),
             output_columns=tuple(str(c[0]) for c in cols),
             operators=tuple(ops),
+            cross_products=tuple(xps),
         )
 
     def interrupt(self, session_id: str) -> None:

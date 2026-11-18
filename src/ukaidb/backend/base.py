@@ -41,6 +41,8 @@ class Plan:
     est_bytes: int | None = None  # Phase 4: from Parquet row-group metadata
     output_columns: tuple[str, ...] = ()
     operators: tuple[str, ...] = ()  # physical operator names, upper case, pre-order
+    # estimated input rows (left, right) of every cross product; lint warns only when both > 1
+    cross_products: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass

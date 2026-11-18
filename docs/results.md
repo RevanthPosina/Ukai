@@ -226,3 +226,6 @@ Reading (negative result):
 - The scorecard did not help. Accuracy is unchanged (95 vs 94, not significant). S issued 10% more queries, used 3.5% more input tokens, and scanned 43% more rows, because fewer repeats meant fewer cache hits.
 - Every warning was a false positive. All 27 were `cross_join`, on T28 (CTEs with scalar subqueries) and T30 (several COUNT(DISTINCT) in one SELECT). DuckDB combines those single-row aggregates with a CROSS_PRODUCT operator, so the lint fired on correct, cheap SQL. S agents "fixed" warned queries 100% of the time, i.e. they reworked correct SQL because of a bad warning. That likely explains part of S's extra queries.
 - The held-out result stands as measured. The lint fix was found on held-out data, so re-running held-out after it would be tuning on the test set.
+
+### cross_join lint fix check (2026-11-18, offline, $0)
+After gating `cross_join` on both CROSS_PRODUCT inputs being estimated above 1 row: of the 21 distinct held-out queries that triggered it (27 log rows), 0 still trigger it; a 10,000 x 10,000 comma join still does. Checked by re-explaining the logged SQL from `data/runs/20261118-113731-8469` against data/real.duckdb. The held-out B vs S result above is not re-run.

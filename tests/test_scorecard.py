@@ -119,6 +119,19 @@ def test_cross_join(engine):
     )
 
 
+def test_cross_join_ignores_single_row_combinations(engine):
+    # held-out false positives: DuckDB joins single-row aggregates with CROSS_PRODUCT
+    multi_distinct = (
+        "SELECT count(DISTINCT city) AS c, count(DISTINCT day) AS d, sum(fare) AS f FROM trips"
+    )
+    assert "cross_join" not in warnings(engine, multi_distinct)
+    scalar_sub = (
+        "SELECT (SELECT count(*) FROM trips WHERE fare > 10) AS a, "
+        "(SELECT sum(x) FROM big WHERE x < 5) AS b"
+    )
+    assert "cross_join" not in warnings(engine, scalar_sub)
+
+
 def test_select_star(engine):
     assert "select_star" in warnings(engine, "SELECT * FROM big WHERE x < 100000")
     assert "select_star" not in warnings(engine, "SELECT * FROM big LIMIT 10")
