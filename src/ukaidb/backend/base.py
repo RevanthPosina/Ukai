@@ -1,0 +1,77 @@
+"""Backend contract. Agent, engine and bench code depend only on this module.
+
+DuckDB is the first implementation; DataFusion or Rust can replace it later.
+Contract rules (enforced by tests/test_backend_contract.py):
+  * One isolated execution context (cursor) per session_id. interrupt(sid) cancels only
+    the statement running in that session; other sessions keep running.
+  * "scan rows" = rows emitted by scan operators after pushed-down filters. Plan.est_rows
+    and ExecResult.actual_scan_rows use the same definition so estimator error is meaningful.
+  * snapshot_id(table, pool_id) is globally unique per data version: it changes on every
+    write to the table (or to the pool's delta), and a fresh database never reuses an id
+    from another database. Ids are persisted with the database file.
+  * execute() runs read statements for agents. Writes go through the admin/pool methods,
+    which bump snapshot ids.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
+
+import pyarrow as pa
+
+
+@dataclass(frozen=True)
+class ScanNode:
+    table: str  # unqualified table name, lowercase
+    est_rows: int
+
+
+@dataclass(frozen=True)
+class Plan:
+    scan_nodes: tuple[ScanNode, ...]
+    est_rows: int  # sum of scan_nodes est_rows
+    est_bytes: int | None = None  # Phase 4: from Parquet row-group metadata
+    output_columns: tuple[str, ...] = ()
+
+
+@dataclass
+class ExecResult:
+    table: pa.Table
+    actual_scan_rows: int | None  # from profiling; None if unavailable
+    duration_ms: float
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+class Interrupted(Exception):
+    """Raised by execute() when the session's statement was interrupted."""
+
+
+class BackendSQLError(Exception):
+    """Raised by execute()/explain() for parse, bind or runtime SQL errors."""
+
+
+@runtime_checkable
+class Backend(Protocol):
+    # sessions
+    def open_session(self, session_id: str, pool_id: str | None = None) -> None: ...
+    def close_session(self, session_id: str) -> None: ...
+
+    # reads
+    def execute(self, session_id: str, sql: str, params: list | None = None) -> ExecResult: ...
+    def explain(self, sql: str, pool_id: str | None = None) -> Plan: ...
+    def interrupt(self, session_id: str) -> None: ...  # no-op if idle or unknown
+    def snapshot_id(self, table: str, pool_id: str | None = None) -> str: ...
+    def tables(self) -> list[str]: ...  # base tables visible to agents
+
+    # admin writes (bump snapshot ids)
+    def load_table(self, name: str, data: pa.Table) -> None: ...  # create or replace
+    def append(self, name: str, data: pa.Table) -> None: ...
+
+    # pools (overlay: base table UNION ALL private delta)
+    def create_pool(self, pool_id: str) -> None: ...
+    def discard_pool(self, pool_id: str) -> None: ...
+    def pool_append(self, pool_id: str, table: str, data: pa.Table) -> None: ...
+    def pools(self) -> list[str]: ...
+
+    def close(self) -> None: ...

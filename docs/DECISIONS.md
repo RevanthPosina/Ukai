@@ -1,0 +1,29 @@
+# Decisions
+
+One line each: decision, why, date.
+
+## Interface contracts (Phase 0)
+
+- **Backend** (`src/ukaidb/backend/base.py`): `open_session/close_session`, `execute(session_id, sql, params) -> ExecResult(table, actual_scan_rows, duration_ms)`, `explain(sql, pool_id) -> Plan(scan_nodes, est_rows, est_bytes, output_columns)`, `interrupt(session_id)`, `snapshot_id(table, pool_id)`, `tables()`, admin `load_table/append`, pools `create_pool/discard_pool/pool_append/pools`. One cursor per session; interrupt is session-scoped. Engine, agents and bench import only this protocol. 2026-11-17
+- **Session** (`src/ukaidb/engine/session.py`): `Session(agent_id, session_id, budget: Budget, role: reader|writer, pool_id)`; `Budget(max_scan_rows, max_wall_ms, max_rows_returned)` per session; `AgentQuota(capacity, refill_per_s)` token bucket per agent in scan rows. Default role reader. 2026-11-17
+- **Engine** (`src/ukaidb/engine/api.py`): one `AgentEngine`; the 10-step `run()` pipeline order in its docstring is part of the contract. 2026-11-17
+
+## Decisions
+
+- docs/PLAN.md is the old root Plan.md, moved; brief's "build from scratch" overrides the plan's "split the POC files" and `bench.synthetic` H1-H3 done line (no POC exists). 2026-11-17
+- UkaiDB is its own git repo (parent ~/Learning/Projects repo has no commits and unrelated projects). 2026-11-17
+- DuckDB 2.0.0, PyArrow 26 pinned by uv.lock; hatchling build backend, src layout. 2026-11-17
+- Package/CLI names live only in `ukaidb/_name.py`. 2026-11-17
+- "Scan rows" = rows emitted by scan operators after pushed-down filters, for both estimate (EXPLAIN JSON "Estimated Cardinality") and actual (profiling); same unit so estimator error is meaningful. It undercounts work in joins (a cross join of two 1M tables estimates 2M); the wall-time watchdog covers that. 2026-11-17
+- Snapshot id = random token per write, persisted in a DuckDB metadata table; a fresh database never collides, so a rebuilt cache can't serve another database's results. Writes made outside the engine are not tracked (documented limit). 2026-11-17
+- Fingerprints from DuckDB `json_serialize_sql` AST: drop query_location, lowercase identifiers (not string literals), sort AND/OR children and IN lists, rename table aliases to canonical names only when every alias in the query is unique (else leave as is). Output column aliases are kept, since they change the result schema and can be referenced by ORDER BY. Correctness over hit rate. 2026-11-17
+- Shape fingerprint: every constant, param and LIMIT value becomes `?`; IN lists collapse to one `?`. 2026-11-17
+- Not cacheable: random/now/current_date/uuid-style functions and USING SAMPLE. 2026-11-17
+- Safety: only single SELECT statements (json_serialize_sql rejects others); deny file and table functions except range/generate_series/unnest; deny `pool_*` schemas and `__*` tables; DuckDB `enable_external_access=false` after load. Data is loaded into native DuckDB tables, not read from Parquet, in Phase 1. 2026-11-17
+- Cache hits, dedup joins and idempotent replays cost zero budget and skip admission; reuse is the product. 2026-11-17
+- Wall-time kill: watchdog interrupts at max_wall_ms, and if the deadline passed by the time execute returns, the outcome is still killed_wall_time. Same deadline either way. 2026-11-17
+- Single-flight followers whose leader was rejected/killed retry once on their own budget; SQL errors propagate. 2026-11-17
+- Idempotency pins only successful results, and a replay returns the original result even after snapshot changes (retry safety beats freshness). Logged as outcome cache_hit with replay_of set; outcome enum stays as specified. 2026-11-17
+- Log = JSONL + Arrow IPC result files under the state dir; simple, append-only, readable by DuckDB later. 2026-11-17
+- Pools (Phase 1): DuckDB schema `pool_<id>` with views `T = main.T UNION ALL pool_<id>.__delta_T`; pool sessions set search_path on their own cursor. Phase 5 replaces with Iceberg. 2026-11-17
+- No pytest-timeout (new dep); tests bound waits with thread joins. 2026-11-17
