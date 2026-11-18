@@ -356,4 +356,4 @@ Command: `uv run python -m ukaidb.bench.overhead --runs data/runs/20261118-12404
 | cold (fresh connection) | 228 | 6,312 ms | 10,121 ms | 16.3 / 20.4 / 51.2 ms | +60.3% |
 | warm (median of 5) | 228 | 5,552 ms | 7,260 ms | 7.5 / 9.5 / 10.7 ms | +30.8% |
 
-Reading: the engine adds about 7.5 ms per query warm. That is large relative to these fast DuckDB queries (about 24 ms each), and negligible next to an agent's LLM turn (about 3 s). So "vs plain DuckDB" = condition A's numbers plus this overhead. An earlier measurement taken while paid runs were active (warm +7.3 ms median) agrees.
+Reading: the engine adds about 7.5 ms per query warm. That is large relative to these fast DuckDB queries (about 24 ms each), and small next to agent time (each condition's 100 attempts took about 100 s with 4 workers, i.e. about 4 s per attempt; see the headline table's wall time). So "vs plain DuckDB" = condition A's numbers plus this overhead. An earlier measurement taken while paid runs were active (warm +7.3 ms median) agrees.
