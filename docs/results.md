@@ -229,3 +229,16 @@ Reading (negative result):
 
 ### cross_join lint fix check (2026-11-18, offline, $0)
 After gating `cross_join` on both CROSS_PRODUCT inputs being estimated above 1 row: of the 21 distinct held-out queries that triggered it (27 log rows), 0 still trigger it; a 10,000 x 10,000 comma join still does. Checked by re-explaining the logged SQL from `data/runs/20261118-113731-8469` against data/real.duckdb. The held-out B vs S result above is not re-run.
+
+## Phase 4 engine-replay: derivation cache in the real engine (2026-11-18, offline, $0, REAL logged workload)
+
+Command: `uv run python -m ukaidb.bench engine-replay --run data/runs/20261118-104314-69bb --condition A --db data/real.duckdb --derive both`. Replays condition A's logged SQL (128 successful rows, 1 seed, ts order, one session per agent) through a fresh AgentEngine on a temp copy of the db, cache on. Every derived result was compared with a fresh execution of its SQL (floats rel 1e-9; order-insensitive unless ORDER BY).
+
+| metric | derive off | derive on |
+|---|---|---|
+| executed / cache_hit / derived / deduped / error | 56 / 72 / 0 / 0 / 0 | 43 / 72 / 13 / 0 / 0 |
+| reuse rate | 56.2% | 66.4% |
+| scan rows (actual) | 320,473,470 | 257,787,612 |
+| derived ok / tie / wrong | n/a | 13 / 0 / 0 |
+
+Scan rows are summed over executed queries only; derived queries scan nothing. Single seed, small sample: treat as a smoke measurement, not an efficiency claim.

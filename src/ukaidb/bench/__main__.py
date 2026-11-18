@@ -1,4 +1,4 @@
-"""`python -m ukaidb.bench`: run | estimate | subplans | replay | report."""
+"""`python -m ukaidb.bench`: run | estimate | subplans | replay | engine-replay | report."""
 
 from __future__ import annotations
 
@@ -63,6 +63,15 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("replay", help="offline derivation-cache replay of a finished run")
     p.add_argument("--run", required=True)
     p.add_argument("--condition", default="A", help="A, B or A,B")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser(
+        "engine-replay", help="replay a finished run's SQL through a fresh engine (offline)"
+    )
+    p.add_argument("--run", required=True)
+    p.add_argument("--condition", default="A", help="condition whose logs are replayed")
+    p.add_argument("--db", default=DEFAULT_DB)
+    p.add_argument("--derive", choices=["on", "off", "both"], default="both")
     p.add_argument("--json", action="store_true")
 
     p = sub.add_parser("report", help="metrics for a finished run")
@@ -271,6 +280,19 @@ def cmd_replay(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_engine_replay(a: argparse.Namespace) -> int:
+    from ukaidb.bench import engine_replay
+
+    modes = ["off", "on"] if a.derive == "both" else [a.derive]
+    result = engine_replay.engine_replay(a.run, a.condition.upper(), a.db, modes)
+    print(
+        json.dumps(result, indent=2, default=str)
+        if a.json
+        else engine_replay.format_markdown(result)
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     return {
@@ -279,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
         "report": cmd_report,
         "subplans": cmd_subplans,
         "replay": cmd_replay,
+        "engine-replay": cmd_engine_replay,
     }[a.cmd](a)
 
 

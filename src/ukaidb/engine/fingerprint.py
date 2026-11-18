@@ -65,6 +65,17 @@ def _parse_json(sql: str) -> str:
     return row[0]  # type: ignore[index]
 
 
+@functools.lru_cache(maxsize=1)
+def aggregate_function_names() -> frozenset[str]:
+    """Lowercase names of DuckDB's aggregate functions (used by the derivation analysis)."""
+    with _PARSER_LOCK:
+        rows = _PARSER.execute(
+            "SELECT DISTINCT lower(function_name) FROM duckdb_functions() "
+            "WHERE function_type = 'aggregate'"
+        ).fetchall()
+    return frozenset(r[0] for r in rows)
+
+
 def parse_result(sql: str) -> dict[str, Any]:
     """Raw json_serialize_sql result (fresh copy): {"error": bool, ...}."""
     try:

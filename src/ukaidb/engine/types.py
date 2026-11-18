@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 import pyarrow as pa
 
-Outcome = Literal["executed", "cache_hit", "deduped", "rejected", "killed", "error"]
+Outcome = Literal["executed", "cache_hit", "deduped", "derived", "rejected", "killed", "error"]
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,7 @@ class Provenance:
 @dataclass
 class QueryResult:
     table: pa.Table
-    outcome: Outcome  # executed | cache_hit | deduped
+    outcome: Outcome  # executed | cache_hit | deduped | derived
     provenance: Provenance
     est_scan_rows: int | None
     actual_scan_rows: int | None

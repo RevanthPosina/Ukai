@@ -7,6 +7,11 @@ run() pipeline (order is part of the contract):
   4. idempotency: key seen with a successful result -> return it (replay_of set),
      even if snapshots changed since; same key with different sql/params -> conflict
   5. cache lookup (key = fp_exact, snapshot ids, pool_id)  -> cache_hit, zero cost
+  5b. derivation (cache_enabled and derive_enabled): no exact hit, but a cached result with the
+     same core (FROM/WHERE/GROUP BY/HAVING/DISTINCT), snapshots and pool from which this query's
+     columns and ORDER BY/LIMIT can be re-projected (engine/derive.py, run through
+     Backend.derive) -> derived, zero cost, cached under this query's own key. Any derive
+     failure falls through to step 6.
   6. single-flight join: identical key in flight -> wait, outcome deduped, zero cost.
      If the leader ended rejected/killed, the follower retries steps 5-9 once itself.
   7. explain -> est_scan_rows; admission vs Budget.max_scan_rows and AgentQuota
@@ -31,8 +36,9 @@ from typing import Any
 import pyarrow as pa
 
 from ukaidb.backend.base import Backend, BackendSQLError, ExecResult, Interrupted, Plan
+from ukaidb.engine import derive as dv
 from ukaidb.engine.budget import BudgetManager
-from ukaidb.engine.cache import ResultCache, SingleFlight, make_key
+from ukaidb.engine.cache import CacheKey, ResultCache, SingleFlight, make_key
 from ukaidb.engine.errors import UkaiError
 from ukaidb.engine.estimator import estimate as plan_estimate
 from ukaidb.engine.fingerprint import fingerprint
@@ -53,7 +59,7 @@ _OUTCOME_BY_CODE = {
     "killed_wall_time": "killed",
     "sql_error": "error",
 }
-_SUCCESS = ("executed", "cache_hit", "deduped")
+_SUCCESS = ("executed", "cache_hit", "deduped", "derived")
 
 
 def _params_json(params: list | None) -> str | None:
@@ -106,6 +112,7 @@ class AgentEngine:
         cache_max_bytes: int = 256 * 1024 * 1024,
         cache_ttl_s: float = 3600.0,
         cache_enabled: bool = True,
+        derive_enabled: bool = True,  # derivation cache (step 5b); needs cache_enabled
         default_quota: AgentQuota = AgentQuota(),  # noqa: B008 (frozen dataclass)
         clock=None,  # callable -> float seconds; default time.monotonic (tests inject)
         rebuild: bool = True,  # rebuild cache + idempotency map from the log at startup
@@ -118,9 +125,15 @@ class AgentEngine:
         self.state_dir = Path(state_dir) if state_dir is not None else Path(tempfile.mkdtemp())
         self.clock = clock or time.monotonic
         self.cache_enabled = cache_enabled
+        self.derive_enabled = derive_enabled
         self.cache_ttl_s = cache_ttl_s
         self.log = QueryLog(self.state_dir)
-        self.cache = ResultCache(cache_max_bytes, cache_ttl_s, self.clock)
+        # derivation index: (core_key, snapshot ids, pool_id) -> {cache key: parsed query}.
+        # Lock order: _dlock is never held while calling into the cache.
+        self._dlock = threading.Lock()
+        self._dindex: dict[tuple[str, tuple, str | None], dict[CacheKey, dv.Parsed]] = {}
+        self._dbucket: dict[CacheKey, tuple[str, tuple, str | None]] = {}
+        self.cache = ResultCache(cache_max_bytes, cache_ttl_s, self.clock, self._unindex)
         self.flights = SingleFlight()
         self.budgets = BudgetManager(default_quota, self.clock)
         self._mu = (
@@ -130,7 +143,7 @@ class AgentEngine:
         self._session_locks: dict[str, threading.Lock] = {}
         self._kill_flags: dict[str, bool] = {}
         self._idem: dict[str, dict[str, Any]] = {}
-        self._counts = {"executions": 0, "cache_hits": 0, "deduped": 0}
+        self._counts = {"executions": 0, "cache_hits": 0, "deduped": 0, "derived": 0}
         self._seen_fp: dict[str, set[str]] = {}  # session_id -> fp_exact already run (lint)
         self._row_counts = TableRowCounts(backend)
         lock_down = getattr(backend, "lock_down", None)
@@ -267,7 +280,12 @@ class AgentEngine:
                     plan = plan_estimate(self.backend, c.sql, s.pool_id, c.params)
                 except UkaiError:
                     plan = None
-            served = {"executed": "fresh", "cache_hit": "cache", "deduped": "dedup"}[res.outcome]
+            served = {
+                "executed": "fresh",
+                "cache_hit": "cache",
+                "deduped": "dedup",
+                "derived": "derived",
+            }[res.outcome]
             return build_scorecard(
                 sql=c.sql,
                 served_from=served,
@@ -324,6 +342,10 @@ class AgentEngine:
                     return self._serve(
                         c, fp, snaps, hit.table, "cache_hit", hit.query_id, hit.result_ref
                     )
+                if attempt == 0 and self.derive_enabled:
+                    derived = self._try_derive(c, fp, snaps, key)
+                    if derived is not None:
+                        return derived
             flight = None
             if cacheable and self.cache_enabled:
                 leader, flight = self.flights.join_or_lead(key)
@@ -442,7 +464,7 @@ class AgentEngine:
             rows_returned=table.num_rows,
         )
         self._check_rows(c, table.num_rows)
-        key = "deduped" if outcome == "deduped" else "cache_hits"
+        key = {"deduped": "deduped", "derived": "derived"}.get(outcome, "cache_hits")
         with self._mu:
             self._counts[key] += 1
         self._register_idem(c, snaps, ref)
@@ -459,11 +481,92 @@ class AgentEngine:
                 {
                     "sql": c.sql,
                     "params": _params_json(c.params),
-                    "query_id": c.row.get("replay_of") or c.row.get("served_from") or c.query_id,
+                    "query_id": c.query_id
+                    if c.row.get("outcome") == "derived"
+                    else c.row.get("replay_of") or c.row.get("served_from") or c.query_id,
                     "result_ref": ref,
                     "snapshot_ids": dict(snaps),
                 },
             )
+
+    # ---- derivation cache (step 5b) ----
+
+    def _unindex(self, key: CacheKey) -> None:
+        """Cache dropped `key` (evicted, replaced, purged): forget it in the derivation index."""
+        with self._dlock:
+            bk = self._dbucket.pop(key, None)
+            if bk is None:
+                return
+            bucket = self._dindex.get(bk)
+            if bucket is not None:
+                bucket.pop(key, None)
+                if not bucket:
+                    del self._dindex[bk]
+
+    def _index(self, key: CacheKey, parsed: dv.Parsed | None) -> None:
+        if parsed is None or not parsed.ok:
+            return
+        bk = (parsed.core_key, key[1], key[2])
+        with self._dlock:
+            self._dindex.setdefault(bk, {})[key] = parsed
+            self._dbucket[key] = bk
+
+    def _analyze(self, sql: str, params: list | None) -> dv.Parsed | None:
+        """Derivation analysis of a query; None when derivation cannot apply to it."""
+        if not (self.cache_enabled and self.derive_enabled) or params:
+            return None
+        try:
+            p = dv.analyze(sql)
+        except Exception:
+            return None
+        return p if p.ok else None
+
+    def _try_derive(
+        self, c: _Call, fp: Fingerprint, snaps: dict[str, str], key: CacheKey
+    ) -> QueryResult | None:
+        """Step 5b. Returns a derived result, or None (any reason) to fall through."""
+        try:
+            qp = self._analyze(c.sql, c.params)
+            if qp is None or not fp.cacheable:
+                return None
+            with self._dlock:
+                cands = list(self._dindex.get((qp.core_key, key[1], key[2]), {}).items())
+            best = None  # (entry, parsed, mapping), smallest result first
+            for ckey, cp in cands:
+                mapping, _why = dv.check_derivable(qp, cp)
+                if mapping is None:
+                    continue
+                entry = self.cache.get(ckey)  # the entry must still exist (and be fresh)
+                if entry is None:
+                    self._unindex(ckey)
+                    continue
+                if best is None or (entry.table.num_rows, entry.nbytes) < (
+                    best[0].table.num_rows,
+                    best[0].nbytes,
+                ):
+                    best = (entry, cp, mapping)
+            if best is None:
+                return None
+            entry, cp, mapping = best
+            plan = plan_estimate(self.backend, c.sql, c.session.pool_id, c.params)
+            names = list(plan.output_columns)
+            if len(names) != len(qp.select) or not dv.usable_names(names):
+                return None
+            rewrite = dv.build_rewrite(qp, cp, mapping, names)
+            table = self.backend.derive(dv.source_for_rewrite(entry.table), rewrite)
+            if table.column_names != names:
+                return None
+        except Exception:
+            return None  # a derive failure is never an error: execute normally
+        c.plan = plan
+        ref = None
+        try:
+            ref = self.log.write_result(c.query_id, table)
+        except Exception:
+            ref = None
+        if self.cache.put(key, table, c.query_id, ref):
+            self._index(key, qp)
+        return self._serve(c, fp, snaps, table, "derived", entry.query_id, ref)
 
     def _lead(
         self,
@@ -522,7 +625,8 @@ class AgentEngine:
         actual = ex.actual_scan_rows
         self.budgets.debit(s.agent_id, plan.est_rows if actual is None else actual)
         if stable and self.cache_enabled:
-            self.cache.put(key, ex.table, c.query_id, ref)
+            if self.cache.put(key, ex.table, c.query_id, ref):
+                self._index(key, self._analyze(c.sql, c.params))
         return _Executed(ex.table, ex, plan, ref, stable)
 
     def _session_lock(self, sid: str) -> threading.Lock:
@@ -622,7 +726,7 @@ class AgentEngine:
 
     def discard_pool(self, pool_id: str) -> None:
         self.backend.discard_pool(pool_id)
-        self.cache.purge_pool(pool_id)
+        self.cache.purge_pool(pool_id)  # drops the derivation index entries too
 
     def pool_write(self, session: Session, table: str, data: pa.Table) -> None:
         """Append to the session's pool delta. Requires role 'writer' and a pool session."""
@@ -661,12 +765,18 @@ class AgentEngine:
                         {
                             "sql": r["sql"],
                             "params": r.get("params"),
-                            "query_id": r.get("replay_of") or r.get("served_from") or r["query_id"],
+                            "query_id": r["query_id"]
+                            if r["outcome"] == "derived"
+                            else r.get("replay_of") or r.get("served_from") or r["query_id"],
                             "result_ref": r["result_ref"],
                             "snapshot_ids": snaps,
                         },
                     )
-                if r["outcome"] != "executed" or not r.get("cacheable") or not self.cache_enabled:
+                if (
+                    r["outcome"] not in ("executed", "derived")
+                    or not r.get("cacheable")
+                    or not self.cache_enabled
+                ):
                     continue
                 pool = r.get("pool_id")
                 age = now_wall - r["ts"]
@@ -678,6 +788,12 @@ class AgentEngine:
                 key = make_key(r["fp_exact"], snaps, pool)
                 if self.cache.put(key, table, r["query_id"], r["result_ref"], now_clock - age):
                     loaded += 1
+                    self._index(
+                        key,
+                        self._analyze(
+                            r["sql"], json.loads(r["params"]) if r.get("params") else None
+                        ),
+                    )
             except Exception:
                 continue  # unreadable file or malformed row: skip, never fatal
         return loaded
@@ -689,7 +805,7 @@ class AgentEngine:
             return None
 
     def stats(self) -> dict:
-        """{cache_entries, cache_bytes, executions, cache_hits, deduped}."""
+        """{cache_entries, cache_bytes, executions, cache_hits, deduped, derived}."""
         entries, nbytes = self.cache.stats()
         with self._mu:
             counts = dict(self._counts)

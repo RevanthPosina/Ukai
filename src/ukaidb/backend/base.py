@@ -16,6 +16,10 @@ Contract rules (enforced by tests/test_backend_contract.py):
     (aggregate, sort/top-n, join, distinct, window, set operations) stop the cap.
   * table_rows(table, pool_id) is the current row count of a table as seen from a pool; it
     is cheap (metadata) and does not go through execute().
+  * derive(source, sql) runs `sql` over an in-memory Arrow table registered under the view name
+    `cached`, on a private connection or cursor. It is thread-safe, never touches agent
+    sessions or base tables, and returns the result as an Arrow table (BackendSQLError on
+    failure). The engine uses it to answer a query from a cached result (derivation cache).
   * execute() runs read statements for agents. Writes go through the admin/pool methods,
     which bump snapshot ids.
 """
@@ -74,6 +78,7 @@ class Backend(Protocol):
     def snapshot_id(self, table: str, pool_id: str | None = None) -> str: ...
     def table_rows(self, table: str, pool_id: str | None = None) -> int: ...  # KeyError if unknown
     def tables(self) -> list[str]: ...  # base tables visible to agents
+    def derive(self, source: pa.Table, sql: str) -> pa.Table: ...  # sql over source as `cached`
 
     # admin writes (bump snapshot ids)
     def load_table(self, name: str, data: pa.Table) -> None: ...  # create or replace

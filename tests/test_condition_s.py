@@ -136,3 +136,10 @@ def test_warning_metrics():
         "warned_query_pct": None,
         "warned_then_cleaner_pct": None,
     }
+
+
+def test_condition_d_enables_derivation_only_there():
+    from ukaidb.bench.harness import CONDITIONS
+
+    assert CONDITIONS["D"].derive and CONDITIONS["D"].cache
+    assert not any(CONDITIONS[c].derive for c in ("A", "B", "S"))

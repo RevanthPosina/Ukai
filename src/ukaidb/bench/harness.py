@@ -49,12 +49,14 @@ class ConditionSpec:
     cache: bool
     scorecard: bool  # ToolBox shows the engine scorecard to the agent
     system_extra: str | None  # appended to the system prompt; None keeps it byte-identical
+    derive: bool = False  # derivation cache (Phase 4); off keeps A/B/S comparable to Phase 2-3
 
 
 CONDITIONS: dict[str, ConditionSpec] = {
     "A": ConditionSpec(cache=False, scorecard=False, system_extra=None),
     "B": ConditionSpec(cache=True, scorecard=False, system_extra=None),
     "S": ConditionSpec(cache=True, scorecard=True, system_extra=SCORECARD_PROMPT_LINE),
+    "D": ConditionSpec(cache=True, scorecard=False, system_extra=None, derive=True),
 }
 
 EngineFactory = Callable[[Path, bool], AgentEngine]  # (state_dir, cache_enabled)
@@ -291,6 +293,7 @@ def run_benchmark(
         "max_wall_ms": max_wall_ms,
         "prompts": {c: system_prompt(CONDITIONS[c].system_extra) for c in conditions},
         "scorecard_shown": {c: CONDITIONS[c].scorecard for c in conditions},
+        "derive": {c: CONDITIONS[c].derive for c in conditions},
         "created": time.time(),
         **(extra_meta or {}),
     }
@@ -301,6 +304,7 @@ def run_benchmark(
             seed_dir.mkdir(parents=True, exist_ok=True)
             spec = CONDITIONS[cond]
             engine = engine_factory(seed_dir, spec.cache)
+            engine.derive_enabled = spec.derive
             try:
                 run_seed(
                     tasks,
@@ -359,13 +363,16 @@ def _dup_pct(rows: list[dict], key: str) -> float | None:
     return 100.0 * dup / n if n else None
 
 
+_OK = ("executed", "cache_hit", "deduped", "derived")  # outcomes that returned a result
+
+
 def warning_metrics(log: list[dict]) -> dict[str, float | None]:
     """Warning stats from the logged scorecards (any condition). Rows without a scorecard
     (older logs, errors) are ignored."""
     by_agent: dict[str, list[int]] = {}
     for r in log:
         raw = r.get("scorecard")
-        if r.get("outcome") not in ("executed", "cache_hit", "deduped") or not raw:
+        if r.get("outcome") not in _OK or not raw:
             continue
         try:
             n = len(json.loads(raw)["warnings"])
@@ -417,8 +424,9 @@ def seed_metrics(
     n_tasks = len(verdicts) if multi else n_att  # distinct tasks attempted
     executed = [r for r in log if r.get("outcome") == "executed"]
     scan = sum(r.get("actual_scan_rows") or 0 for r in executed)
-    ok_rows = [r for r in log if r.get("outcome") in ("executed", "cache_hit", "deduped")]
-    reused = sum(r["outcome"] in ("cache_hit", "deduped") for r in ok_rows)
+    ok_rows = [r for r in log if r.get("outcome") in _OK]
+    reused = sum(r["outcome"] in ("cache_hit", "deduped", "derived") for r in ok_rows)
+    n_derived = sum(r["outcome"] == "derived" for r in ok_rows)
     errs = sorted(
         abs(r["est_scan_rows"] - r["actual_scan_rows"]) / max(r["actual_scan_rows"], 1)
         for r in executed
@@ -438,6 +446,7 @@ def seed_metrics(
         "duplicate_query_pct": _dup_pct(log, "fp_exact"),
         "shape_duplicate_pct": _dup_pct(log, "fp_shape"),
         "cache_hit_rate": reused / len(ok_rows) if ok_rows else None,
+        "derived_rate": n_derived / len(ok_rows) if ok_rows else None,
         "wall_s": info.get("wall_s"),
         "est_error_median": statistics.median(errs) if errs else None,
         "est_error_p90": _pct(errs, 0.9),
@@ -520,6 +529,7 @@ _ROWS = [
     ("duplicate_query_pct", "duplicate query %"),
     ("shape_duplicate_pct", "shape-duplicate %"),
     ("cache_hit_rate", "cache hit rate"),
+    ("derived_rate", "derived rate"),
     ("llm_input_tokens_per_solved", "LLM input tokens / solved"),
     ("llm_output_tokens_per_solved", "LLM output tokens / solved"),
     ("llm_turns_per_solved", "LLM turns / solved"),

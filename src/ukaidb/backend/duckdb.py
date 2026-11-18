@@ -216,6 +216,19 @@ class DuckDBBackend:
             cross_products=tuple(xps),
         )
 
+    def derive(self, source: pa.Table, sql: str) -> pa.Table:
+        """Run `sql` over `source` registered as view `cached`, on a throwaway private
+        in-memory connection (no agent session, no base table, no file access)."""
+        con = duckdb.connect(":memory:")
+        try:
+            con.register("cached", source)
+            con.execute("SET enable_external_access = false")
+            return con.sql(sql).to_arrow_table()
+        except duckdb.Error as e:
+            raise BackendSQLError(str(e)) from e
+        finally:
+            con.close()
+
     def interrupt(self, session_id: str) -> None:
         with self._lock:
             cur = self._cursors.get(session_id)

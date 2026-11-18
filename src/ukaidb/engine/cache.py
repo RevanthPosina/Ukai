@@ -33,7 +33,9 @@ class ResultCache:
         max_bytes: int,
         ttl_s: float,
         clock: Callable[[], float] = time.monotonic,
+        on_drop: Callable[[CacheKey], None] | None = None,
     ) -> None:
+        self.on_drop = on_drop  # called (under the cache lock) for every removed key
         self.max_bytes = max_bytes
         self.ttl_s = ttl_s
         self._clock = clock
@@ -82,6 +84,8 @@ class ResultCache:
     def _drop(self, key: CacheKey) -> None:
         e = self._entries.pop(key)
         self._bytes -= e.nbytes
+        if self.on_drop is not None:
+            self.on_drop(key)
 
     def purge_pool(self, pool_id: str) -> int:
         with self._lock:
