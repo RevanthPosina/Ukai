@@ -114,11 +114,12 @@ _STYLE = {
 
 
 def _scan(res) -> tuple[int, str]:
-    """Rows scanned by this call and a marker: the backend's actual count when it reports one,
-    otherwise the planner estimate (marked with ~)."""
+    """Rows scanned by this call and a marker: the backend's actual count (0 is a real value:
+    file statistics can prune everything); the planner estimate, marked ~, only when the
+    backend reports no count at all."""
     if res.outcome != "executed":
         return 0, ""
-    if res.actual_scan_rows:
+    if res.actual_scan_rows is not None:
         return int(res.actual_scan_rows), ""
     return int(res.est_scan_rows or 0), "~"
 
@@ -425,7 +426,8 @@ def tally(engine, out: Out, spend: dict[str, Any], offline: bool) -> dict[str, A
         card = json.loads(r["scorecard"]) if r.get("scorecard") else {}
         est = int(card.get("est_rows") or r.get("est_scan_rows") or 0)
         if r["outcome"] == "executed":
-            cost = int(r.get("actual_scan_rows") or est)
+            act = r.get("actual_scan_rows")
+            cost = int(act) if act is not None else est
             scanned += cost
             no_reuse += cost
         else:
@@ -438,7 +440,7 @@ def tally(engine, out: Out, spend: dict[str, Any], offline: bool) -> dict[str, A
     out.line(f"  reuse              {len(reused)} of {len(ok)} answered ({pct:.0f}%)")
     out.line(
         f"  rows scanned       {_n(scanned)} vs {_n(no_reuse)} without reuse "
-        "(actual where the backend reports it, else planner estimate)"
+        "(actual for executed queries; planner estimate for what reused ones would have read)"
     )
     if offline:
         out.line("  LLM tokens / $     0 / $0.0000 (offline: act 1 was SIMULATED, no model called)")
