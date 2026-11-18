@@ -1,0 +1,71 @@
+"""mcp_demo loop against a scripted fake Claude client: real stdio server, no network, no LLM."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pyarrow as pa
+
+from ukaidb.agents.mcp_demo import render_markdown, run_demo
+from ukaidb.backend.ducklake import DuckLakeBackend
+from ukaidb.engine.api import AgentEngine
+from ukaidb.server.mcp import TOOL_NAMES
+
+COUNT = "SELECT count(*) AS n FROM taxi WHERE total_amount < 0"
+
+
+def _use(i: int, tool: str, /, **args):
+    return SimpleNamespace(type="tool_use", id=f"t{i}", name=tool, input=args)
+
+
+def _last_json(messages) -> dict:
+    return json.loads(messages[-1]["content"][0]["content"])
+
+
+class FakeClaude:
+    """Walks the nine steps; pool ids are read back from the previous tool result."""
+
+    def __init__(self) -> None:
+        self.n = 0
+        self.pools: list[str] = []
+        self.messages = SimpleNamespace(create=self.create)
+
+    def create(self, *, messages, **_kw):
+        n, self.n = self.n, self.n + 1
+        if n in (4, 8):  # results of create_pool
+            self.pools.append(_last_json(messages)["pool_id"])
+        p1 = self.pools[0] if self.pools else None
+        steps = [
+            lambda: _use(n, "get_schema"),
+            lambda: _use(n, "estimate_cost", sql=COUNT),
+            lambda: _use(n, "run_query", sql=COUNT),
+            lambda: _use(n, "create_pool", name="cleanup"),
+            lambda: _use(
+                n, "pool_write", pool_id=p1, table="taxi", op="delete", where="total_amount < 0"
+            ),
+            lambda: _use(n, "compare", sql=COUNT, pools=["main", p1]),
+            lambda: _use(n, "diff_pool", pool_id=p1, table="taxi"),
+            lambda: _use(n, "create_pool", name="scratch"),
+            lambda: _use(n, "discard_pool", pool_id=self.pools[-1] if len(self.pools) > 1 else ""),
+            lambda: _use(n, "merge_pool", pool_id=p1),
+        ]
+        usage = SimpleNamespace(input_tokens=1000, output_tokens=50)
+        if n < len(steps):
+            return SimpleNamespace(content=[steps[n]()], usage=usage, stop_reason="tool_use")
+        text = SimpleNamespace(type="text", text="done")
+        return SimpleNamespace(content=[text], usage=usage, stop_reason="end_turn")
+
+
+def test_demo_uses_all_tools(tmp_path):
+    lake = tmp_path / "lake"
+    e = AgentEngine(DuckLakeBackend(lake), state_dir=tmp_path / "s0")
+    amounts = [float(i - 10) for i in range(100)]  # 10 negatives
+    e.load_table("taxi", pa.table({"id": list(range(100)), "total_amount": amounts}))
+    e.close()
+    rep = asyncio.run(run_demo(lake, FakeClaude(), state_dir=tmp_path / "s1"))
+    assert rep["stop"] == "done" and rep["final"] == "done"
+    assert rep["tools_used"] == sorted(TOOL_NAMES) and rep["tools_missing"] == []
+    assert rep["usd"] > 0
+    assert "merge_pool" in render_markdown(rep, "cmd")

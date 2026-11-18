@@ -59,6 +59,18 @@ def build_parser() -> argparse.ArgumentParser:
     q = psub.add_parser("discard", parents=[common])
     q.add_argument("id")
     psub.add_parser("list", parents=[common])
+
+    p = sub.add_parser("mcp", help="serve the MCP tools over stdio on a DuckLake")
+    p.add_argument("--lake", required=True, metavar="ROOT", help="DuckLake root folder")
+    p.add_argument("--agent", default="mcp", metavar="ID")
+    p.add_argument("--state", default=None, help="state dir (default: <lake>/state)")
+
+    p = sub.add_parser("lake", help="manage a DuckLake")
+    lsub = p.add_subparsers(dest="lake_cmd", required=True)
+    q = lsub.add_parser("init", help="create a DuckLake from the taxi and hits tables")
+    q.add_argument("--root", required=True, metavar="ROOT")
+    q.add_argument("--from", dest="source", default="data/real.duckdb", metavar="DUCKDB")
+    q.add_argument("--force", action="store_true", help="replace an existing root")
     return ap
 
 
@@ -186,6 +198,56 @@ def _cmd_pool(engine, args) -> int:
     return 0
 
 
+LAKE_TABLES = ("taxi", "hits")
+
+
+def _cmd_mcp(args) -> int:
+    from ukaidb.backend.ducklake import DuckLakeBackend
+    from ukaidb.engine.api import AgentEngine
+    from ukaidb.server.mcp import serve_stdio
+
+    root = Path(args.lake)
+    if not (root / "meta.ducklake").exists():
+        print(f"error: no lake at {root}; run `{_name.CLI} lake init`", file=sys.stderr)
+        return 1
+    engine = AgentEngine(DuckLakeBackend(root), state_dir=args.state or root / "state")
+    try:
+        serve_stdio(engine, args.agent)
+    finally:
+        engine.close()
+    return 0
+
+
+def _cmd_lake(args) -> int:
+    import shutil
+
+    from ukaidb.backend.duckdb import DuckDBBackend
+    from ukaidb.backend.ducklake import DuckLakeBackend
+    from ukaidb.engine.api import AgentEngine
+
+    root, src = Path(args.root), Path(args.source)
+    if not src.exists():
+        print(f"error: source {src} not found", file=sys.stderr)
+        return 1
+    if root.exists():
+        if not args.force:
+            print(f"error: {root} exists; pass --force to replace it", file=sys.stderr)
+            return 1
+        shutil.rmtree(root)
+    source = DuckDBBackend(str(src))
+    engine = AgentEngine(DuckLakeBackend(root), state_dir=root / "state")
+    try:
+        source.open_session("src")
+        for name in LAKE_TABLES:
+            engine.load_table(name, source.execute("src", f"SELECT * FROM {name}").table)
+            print(f"loaded {name}")
+    finally:
+        source.close()
+        engine.close()
+    print(f"lake ready at {root}")
+    return 0
+
+
 _HANDLERS = {
     "init": _cmd_init,
     "run": _cmd_run,
@@ -200,6 +262,8 @@ def main(argv: list[str] | None = None) -> int:
     as_json = bool(getattr(args, "json", False)) or args.cmd == "explain"
     engine = None
     try:
+        if args.cmd in ("mcp", "lake"):
+            return _cmd_mcp(args) if args.cmd == "mcp" else _cmd_lake(args)
         engine = _make_engine(args)
         return _HANDLERS[args.cmd](engine, args)
     except UkaiError as e:

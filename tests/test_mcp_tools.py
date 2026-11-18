@@ -104,3 +104,11 @@ def test_discard_pool(tools):
     pid = tools.create_pool("tmp")["pool_id"]
     assert tools.discard_pool(pid)["status"] == "ok"
     assert tools.run_query("SELECT 1 AS x", pool_id=pid)["status"] == "error"
+
+
+def test_pools_are_private_for_reads_too(tools):
+    pid = tools.create_pool("mine")["pool_id"]
+    other = UkaiTools(tools.engine, agent_id="someone_else")
+    assert other.run_query("SELECT 1 AS x", pool_id=pid)["status"] == "error"
+    assert other.diff_pool(pid, "trips")["status"] == "error"
+    assert other.compare("SELECT 1 AS x", pools=["main", pid])["status"] == "error"

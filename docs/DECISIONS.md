@@ -84,3 +84,4 @@ One line each: decision, why, date.
     - An in-place update of a main row keeps its rowid and is not seen as a conflict. The engine itself only appends or replaces main tables, which are detected.
     - TTLs are in memory only.
     - Discarded pools' Parquet files stay until DuckLake snapshot expiry runs.
+- MCP review (2026-11-18): pools are private to their creating agent for reads too (run_query, estimate_cost, diff_pool, compare), not only writes; the review found other agents could read them.
