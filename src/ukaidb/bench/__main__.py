@@ -1,4 +1,4 @@
-"""`python -m ukaidb.bench`: run | estimate | report."""
+"""`python -m ukaidb.bench`: run | estimate | subplans | replay | report."""
 
 from __future__ import annotations
 
@@ -54,6 +54,11 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("subplans", help="physical sub-plan redundancy for a finished run")
     p.add_argument("--run", required=True)
     p.add_argument("--db", default=DEFAULT_DB)
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("replay", help="offline derivation-cache replay of a finished run")
+    p.add_argument("--run", required=True)
+    p.add_argument("--condition", default="A", help="A, B or A,B")
     p.add_argument("--json", action="store_true")
 
     p = sub.add_parser("report", help="metrics for a finished run")
@@ -254,6 +259,14 @@ def cmd_subplans(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_replay(a: argparse.Namespace) -> int:
+    from ukaidb.bench import replay
+
+    result = replay.replay_run(a.run, _conditions(a.condition))
+    print(json.dumps(result, indent=2, default=str) if a.json else replay.format_markdown(result))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     return {
@@ -261,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         "estimate": cmd_estimate,
         "report": cmd_report,
         "subplans": cmd_subplans,
+        "replay": cmd_replay,
     }[a.cmd](a)
 
 

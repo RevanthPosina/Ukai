@@ -146,3 +146,19 @@ Reading:
 - LLM tokens, cost and wall time barely move: the cache saves database work, not agent work. DuckDB time is small at this data size, so the 45% saving matters where scans are expensive (large or cloud-billed data).
 - Baseline for comparison: the 1-attempt Haiku run (`data/runs/20261118-102057-f2d8`) had 2.3% sub-plan duplicates and 0% exact duplicates.
 - An earlier 10-attempt run (`data/runs/20261118-104017-5487`, $0.2094, 8 workers) lost 18 B attempts to API rate limits (429) before retries were added. It is not used; its reuse figures were similar (48% duplicates, 48% B hit rate).
+
+## Derivation-cache replay study (2026-11-18): offline, no LLM calls
+
+Command: `uv run python -m ukaidb.bench replay --run data/runs/20261118-104314-69bb --condition A,B` (replays the real 10-attempt Haiku logs; $0).
+Rule (bench/replay.py): Q is answered from an earlier cached C when both have the same FROM/WHERE/GROUP BY/HAVING (canonicalized, positional refs resolved, date-part synonyms normalized) and Q's columns are a subset of C's (renames allowed), with a compatible ORDER BY/LIMIT (Q's LIMIT <= C's on the same order). The derived result is computed from C's stored Arrow result and verified against Q's real result.
+
+| replayed stream | queries | exact hits | derived hits (ok / tie / wrong) | miss | rows saved by exact | extra rows saved by derived | total rows |
+|---|---|---|---|---|---|---|---|
+| A (all queries, no cache) | 128 | 56.2% | 10.2% (13 / 0 / 0) | 33.6% | 359,241,025 (52.9%) | 62,685,858 (9.2%) | 679,714,495 |
+| B (only the engine's cache misses) | 62 | 0% | 11.3% (7 / 0 / 0) | 88.7% | 0 | 34,325,298 (9.2%) | 374,265,825 |
+
+Reading:
+- Derivation adds about 10 points of hit rate on top of exact caching and saves another 9% of scanned rows. 0 wrong answers out of 20 derivations, every one checked against the real result.
+- Typical wins: LIMIT 5 from a cached LIMIT 10 on the same order; renamed output columns; `hour(x)` vs `extract(hour FROM x)`; column subsets.
+- Top remaining miss reasons (A): no related earlier query (14), same query except GROUP BY (9), same except WHERE (8), same core but Q needs columns C lacks (7). Roll-up re-aggregation and filter subsumption are the next rules worth measuring; they carry more correctness risk.
+- 1 seed, one model, 10 tasks.

@@ -41,3 +41,4 @@ One line each: decision, why, date.
 - User chose build-only for Phase 2: no paid runs until they supply a key and say go. 2026-11-17
 - Local agent via Ollama (stdlib HTTP, no new dep), same system prompt/tools/row cap/max_turns as ClaudeAgent; temperature 0, so seeds only reorder tasks. Results labeled REAL (ollama:<model>) and reported apart from Claude. 2026-11-17
 - Phase 2 verdict revised to GO, re-scoped: reuse targets parallel-attempt (fan-out) workloads; pools and cost guardrails become co-equal pillars. Evidence: docs/results.md 10-attempt Haiku run. 2026-11-18
+- Derivation cache: rename/subset/LIMIT-prefix/reorder rule, verified offline (+10 pts hit rate, +9% rows saved, 0 wrong). Roll-up and filter subsumption deferred until the replay shows them worth the risk. 2026-11-18
