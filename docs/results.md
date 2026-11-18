@@ -92,3 +92,27 @@ Failure (both conditions): O04 submitted the fraction 0.0121 instead of the perc
 Reading:
 - Still no redundancy. 9 of 10 tasks took one query; only O01 (the "what drove March" task) took 3-4, and those were refinements, not repeats. Concurrent agents on overlapping themes issued no identical queries, so the cache had nothing to serve.
 - Wall-time difference is Ollama queueing noise (it serializes requests), not reuse.
+
+## Phase 2 open-ended run (2026-11-18): REAL agent, Claude Haiku, concurrent
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition A,B --seeds 3 --split open --workers 4 --db data/real.duckdb --out data/runs --max-usd 1` (run dir `data/runs/20261118-102057-f2d8`, 1 min 26 s total). LLM spend: $0.0678 (estimate was $0.32).
+Agent: REAL, `claude-haiku-5-5`, 4 concurrent agents per engine, 3 seeds. Tasks: the 10 `open` tasks. Data: REAL. Values are mean (stdev) across seeds.
+
+| metric | A (no reuse) | B (cache + dedup) |
+|---|---|---|
+| tasks solved | 10 / 10 (0) | 10 / 10 (0) |
+| scan rows / task | 6,800,826 (277,984) | 6,183,698 (287,084) |
+| queries / task | 1.43 (0.06) | 1.30 (0.10) |
+| duplicate query % | 0 | 0 |
+| shape-duplicate % | 0 | 0 |
+| cache hit rate | 0 | 0 |
+| LLM input tokens / solved | 9,365 | 9,033 |
+| LLM output tokens / solved | 429 | 410 |
+| LLM turns / solved | 3.2 | 3.13 |
+| LLM cost USD per seed | 0.012 | 0.011 |
+| wall time (s) | 14.9 (1.5) | 13.2 (2.0) |
+| estimator error median / p90 | 0.23 / 0.85 | 0.08 / 0.85 |
+
+Reading:
+- Still no redundancy: 0 identical and 0 shape-identical queries across 6 runs, 0 cache hits. B's 9% fewer scan rows comes from B's agents happening to issue fewer queries (1.30 vs 1.43), not from reuse.
+- Haiku is more accurate than gemma4 (10/10 vs 9/10) and about 25x faster, and it explores no more: about 1.4 queries per task.

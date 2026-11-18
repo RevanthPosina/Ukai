@@ -26,3 +26,7 @@ then `uv run python -m ukaidb.bench report --run data/runs/<run_id>`.
 - Added 10 goal-style tasks in three overlapping themes and ran 4 agents at once on one engine. Duplicate query % = 0 again; 1.35 queries per task; 9/10 solved. Criterion 1 fails on both task sets.
 - Explanations (a) and (b) above are now tested for this agent and don't rescue the reuse thesis. Remaining open: (c) a stronger agent. Claude Haiku on the open split, 3 seeds x A,B, estimates $0.32 (`bench estimate --split open --model claude-haiku-5-5`).
 - Status: leaning no-go for result reuse as the headline. Budgets (admission, wall-time kill) and pools remain untested as a value proposition, not disproven.
+
+## Claude Haiku evidence (2026-11-18, open split, 3 seeds, 4 workers, $0.07)
+- 10/10 solved, 0% duplicate and 0% shape-duplicate queries, 0 cache hits in B. Explanation (c), a stronger agent, is now tested and doesn't rescue the reuse thesis either.
+- Conclusion on the evidence so far: on single-question analytical tasks (precise or goal-style, sequential or concurrent, weak or strong agent), agents don't repeat queries. Result reuse doesn't earn its place as the headline. Recommendation: no-go for reuse as the thesis. If continuing, re-scope around budgets/admission and pools, which need their own benchmark (runaway queries, cost caps, isolated writes).
