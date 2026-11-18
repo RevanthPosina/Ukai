@@ -54,6 +54,16 @@ def _parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _anthropic_credentials() -> bool:
+    """True if the SDK can find credentials: env key/token, a named profile, or an
+    `ant auth login` profile on disk. Never reads the credential itself."""
+    env = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE")
+    if any(os.environ.get(k) for k in env):
+        return True
+    cfg = os.environ.get("ANTHROPIC_CONFIG_DIR") or str(Path.home() / ".config" / "anthropic")
+    return any((Path(cfg) / "credentials").glob("*.json"))
+
+
 def _conditions(s: str) -> list[str]:
     conds = [c.strip().upper() for c in s.split(",") if c.strip()]
     if not conds or any(c not in ("A", "B") for c in conds):
@@ -147,10 +157,10 @@ def cmd_run(a: argparse.Namespace) -> int:
         if model not in PRICES:
             print(f"unknown model {model!r}; known: {sorted(PRICES)}. Refusing.", file=sys.stderr)
             return 2
-        if not os.environ.get("ANTHROPIC_API_KEY"):
+        if not _anthropic_credentials():
             print(
-                "ANTHROPIC_API_KEY is not set; the claude agent makes paid API calls "
-                "and will not start without it.",
+                "No Anthropic credentials: set ANTHROPIC_API_KEY or run `ant auth login`. "
+                "The claude agent makes paid API calls and will not start without them.",
                 file=sys.stderr,
             )
             return 3

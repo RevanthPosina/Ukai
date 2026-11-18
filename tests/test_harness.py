@@ -178,9 +178,16 @@ def test_spend_meter_skips_unstarted_tasks(tmp_path):
 def test_cli_claude_refuses_without_key(monkeypatch, capsys, tmp_path):
     tf = tmp_path / "tasks.json"
     tf.write_text(json.dumps(TASKS))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(k, raising=False)
+    cfg = tmp_path / "anthropic"
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(cfg))
     assert main(["run", "--agent", "claude", "--condition", "A", "--tasks", str(tf)]) == 3
-    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+    assert "ant auth login" in capsys.readouterr().err
+    (cfg / "credentials").mkdir(parents=True)
+    (cfg / "credentials" / "default.json").write_text("{}")  # an `ant auth login` profile
+    assert main(["run", "--agent", "claude", "--model", "gpt-9", "--tasks", str(tf)]) == 2
+    (cfg / "credentials" / "default.json").unlink()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     assert main(["run", "--agent", "claude", "--model", "gpt-9", "--tasks", str(tf)]) == 2
 
