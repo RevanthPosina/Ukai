@@ -35,7 +35,7 @@ EXPECTED_TOOLS = {
 @pytest.fixture
 def tools(tmp_path):
     e = AgentEngine(DuckLakeBackend(tmp_path / "lake"), state_dir=tmp_path / "state")
-    e.load_table("trips", make_trips(N, seed=1))
+    e.load_table("trips", make_trips(N, seed=1, start_id=1))
     yield UkaiTools(e, agent_id="claude")
     e.close()
 

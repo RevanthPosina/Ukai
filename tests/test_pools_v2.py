@@ -26,7 +26,7 @@ def val(r, col="n"):
 @pytest.fixture
 def lake(tmp_path):
     e = AgentEngine(DuckLakeBackend(tmp_path / "lake"), state_dir=tmp_path / "state")
-    e.load_table("trips", make_trips(N, seed=1))
+    e.load_table("trips", make_trips(N, seed=1, start_id=1))
     yield e
     e.close()
 
@@ -76,7 +76,9 @@ def test_append_delete_update_match_ground_truth(lake):
     assert lake.pool_delete(w, "trips", "city = 'sf' AND fare > 20") > 0
     assert lake.pool_update(w, "trips", "fare = fare * 2", "city = 'nyc'") > 0
 
-    truth = pa.concat_tables([make_trips(N, seed=1), make_trips(20, seed=4, start_id=N + 1)])
+    truth = pa.concat_tables(
+        [make_trips(N, seed=1, start_id=1), make_trips(20, seed=4, start_id=N + 1)]
+    )
     rows = [r for r in truth.to_pylist() if not (r["city"] == "sf" and r["fare"] > 20)]
     for r in rows:
         if r["city"] == "nyc":
@@ -174,10 +176,17 @@ def test_gc_discards_expired_pools(tmp_path):
     e = AgentEngine(
         DuckLakeBackend(tmp_path / "lake"), state_dir=tmp_path / "s", clock=lambda: clock[0]
     )
-    e.load_table("trips", make_trips(100, seed=1))
+    e.load_table("trips", make_trips(100, seed=1, start_id=1))
     keep = e.create_pool("keep")
     tmp = e.create_pool("tmp", ttl_s=60)
     clock[0] += 61
     assert e.gc() == [tmp]
     assert set(e.backend.pools()) == {keep}
     e.close()
+
+
+def test_internal_registry_is_not_readable(lake):
+    lake.create_pool("p")
+    with pytest.raises(UkaiError) as ei:
+        lake.run(lake.session("m"), "SELECT * FROM ukai.pools")
+    assert ei.value.code == "forbidden_statement"

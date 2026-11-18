@@ -77,3 +77,10 @@ One line each: decision, why, date.
   - `compare(session, sql, pools)` runs sql per pool (None = "main") through run() and unions the results with a leading `pool` column.
   - `gc()` discards pools past their TTL and returns their ids. 2026-11-18
 - **MCP tool layer** (`server/mcp.py`): `UkaiTools(engine, agent_id)` holds one agent's reader session and its pools, with one method per tool: run_query(sql, pool_id=None), estimate_cost(sql, pool_id=None), get_schema(), create_pool(name, parent=None), pool_write(pool_id, table, op=append|delete|update, rows=None, where=None, set=None), diff_pool, merge_pool, discard_pool, compare(sql, pools). Results carrying data use the agents/tools.py untrusted envelope, and errors are structured dicts. An agent may write, merge or discard only pools it created. `build_server(engine)` registers the tools with the `mcp` SDK; `ukai mcp --db <lake root>` serves over stdio. 2026-11-18
+- Pools v2 review (2026-11-18):
+  - The `ukai` registry schema is denied to every session; the review found main sessions could read `ukai.pools`.
+  - Known limits, documented rather than fixed:
+    - Merge and rebase of nested pools are not implemented.
+    - An in-place update of a main row keeps its rowid and is not seen as a conflict. The engine itself only appends or replaces main tables, which are detected.
+    - TTLs are in memory only.
+    - Discarded pools' Parquet files stay until DuckLake snapshot expiry runs.

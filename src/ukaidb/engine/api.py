@@ -35,7 +35,14 @@ from typing import Any
 
 import pyarrow as pa
 
-from ukaidb.backend.base import Backend, BackendSQLError, ExecResult, Interrupted, Plan
+from ukaidb.backend.base import (
+    Backend,
+    BackendSQLError,
+    ExecResult,
+    Interrupted,
+    MergeConflict,
+    Plan,
+)
 from ukaidb.engine import derive as dv
 from ukaidb.engine.budget import BudgetManager
 from ukaidb.engine.cache import CacheKey, ResultCache, SingleFlight, make_key
@@ -43,6 +50,7 @@ from ukaidb.engine.errors import UkaiError
 from ukaidb.engine.estimator import estimate as plan_estimate
 from ukaidb.engine.fingerprint import fingerprint
 from ukaidb.engine.log import QueryLog
+from ukaidb.engine.poolsql import parse_assignments, validate_where
 from ukaidb.engine.safety import check_safe
 from ukaidb.engine.scorecard import TableRowCounts, build_scorecard
 from ukaidb.engine.session import AgentQuota, Budget, Role, Session
@@ -145,6 +153,7 @@ class AgentEngine:
         self._idem: dict[str, dict[str, Any]] = {}
         self._counts = {"executions": 0, "cache_hits": 0, "deduped": 0, "derived": 0}
         self._seen_fp: dict[str, set[str]] = {}  # session_id -> fp_exact already run (lint)
+        self._pool_expiry: dict[str, float] = {}  # pool_id -> clock() deadline (in memory only)
         self._row_counts = TableRowCounts(backend)
         lock_down = getattr(backend, "lock_down", None)
         if callable(lock_down):
@@ -719,31 +728,164 @@ class AgentEngine:
         self.backend.append(name, data)
 
     # pools
-    def create_pool(self, name: str) -> str:
+    def create_pool(self, name: str, parent: str | None = None, ttl_s: float | None = None) -> str:
+        """Create a pool pinned to main's current state, or to `parent`'s state (nested pool).
+        ttl_s: gc() discards the pool once the engine clock passes creation + ttl_s (the deadline
+        is kept in memory only, so it does not survive a restart)."""
         pool_id = re.sub("[^a-z0-9_]", "_", name.lower())[:20] + "_" + uuid.uuid4().hex[:6]
-        self.backend.create_pool(pool_id)
+        try:
+            self.backend.create_pool(pool_id, parent)
+        except KeyError as e:
+            raise UkaiError("unknown_pool", f"pool {parent} does not exist") from e
+        except NotImplementedError as e:
+            raise UkaiError(
+                "forbidden_statement", str(e), hint="This backend has no nested pools."
+            ) from e
+        if ttl_s is not None:
+            with self._mu:
+                self._pool_expiry[pool_id] = self.clock() + ttl_s
         return pool_id
 
     def discard_pool(self, pool_id: str) -> None:
         self.backend.discard_pool(pool_id)
         self.cache.purge_pool(pool_id)  # drops the derivation index entries too
+        with self._mu:
+            self._pool_expiry.pop(pool_id, None)
 
-    def pool_write(self, session: Session, table: str, data: pa.Table) -> None:
-        """Append to the session's pool delta. Requires role 'writer' and a pool session."""
+    def gc(self) -> list[str]:
+        """Discard pools whose TTL has passed; returns their ids."""
+        now = self.clock()
+        with self._mu:
+            due = sorted(p for p, deadline in self._pool_expiry.items() if deadline <= now)
+        live = set(self.backend.pools())
+        gone = []
+        for pool_id in due:
+            if pool_id in live:
+                self.discard_pool(pool_id)
+                gone.append(pool_id)
+            else:
+                with self._mu:
+                    self._pool_expiry.pop(pool_id, None)
+        return gone
+
+    def _writer_pool(self, session: Session, what: str) -> str:
         if session.role != "writer" or session.pool_id is None:
             raise UkaiError(
                 "forbidden_statement",
-                "pool_write requires a writer session bound to a pool",
+                f"{what} requires a writer session bound to a pool",
                 hint="Open a session with role='writer' and a pool_id.",
             )
         self._check_pool(session)
+        return session.pool_id
+
+    def _pool_op(self, pool_id: str, table: str, fn: Any) -> Any:
+        """Run a backend pool write; map its errors to UkaiError and drop the pool's cache."""
         try:
-            self.backend.pool_append(session.pool_id, table, data)
+            return fn()
         except KeyError as e:
             raise UkaiError(
                 "sql_error", f"unknown table {table}", hint="Write an existing table."
             ) from e
-        self.cache.purge_pool(session.pool_id)  # old snapshots can never match again
+        except BackendSQLError as e:
+            raise UkaiError("sql_error", str(e), hint="Fix the SQL expression.") from e
+        except NotImplementedError as e:
+            raise UkaiError(
+                "forbidden_statement", str(e), hint="This backend has append-only pools."
+            ) from e
+        finally:
+            self.cache.purge_pool(pool_id)  # old snapshots can never match again
+
+    def pool_write(self, session: Session, table: str, data: pa.Table) -> None:
+        """Append to the session's pool delta. Requires role 'writer' and a pool session."""
+        pool_id = self._writer_pool(session, "pool_write")
+        self._pool_op(pool_id, table, lambda: self.backend.pool_append(pool_id, table, data))
+
+    def pool_delete(self, session: Session, table: str, where: str) -> int:
+        """Delete the rows of `table` matching `where` from the session's pool; returns the
+        number of rows deleted. The predicate is validated as a plain expression first."""
+        pool_id = self._writer_pool(session, "pool_delete")
+        pred = validate_where(table.lower(), where, pool_id)
+        return self._pool_op(pool_id, table, lambda: self.backend.pool_delete(pool_id, table, pred))
+
+    def pool_update(self, session: Session, table: str, set: str, where: str) -> int:  # noqa: A002
+        """Update rows of `table` matching `where` in the session's pool: `set` is
+        "col = expr, ..."; returns the number of rows updated (delete + append underneath)."""
+        pool_id = self._writer_pool(session, "pool_update")
+        pairs = parse_assignments(table.lower(), set, pool_id)
+        pred = validate_where(table.lower(), where, pool_id)
+        return self._pool_op(
+            pool_id, table, lambda: self.backend.pool_update(pool_id, table, pairs, pred)
+        )
+
+    def diff_pool(self, pool_id: str, table: str) -> dict[str, pa.Table]:
+        """{"added": rows the pool added, "removed": pinned base rows the pool deleted}."""
+        try:
+            return self.backend.pool_diff(pool_id, table)
+        except KeyError as e:
+            raise UkaiError("unknown_pool", f"pool {pool_id} or table {table} not found") from e
+        except BackendSQLError as e:
+            raise UkaiError("sql_error", str(e)) from e
+        except NotImplementedError as e:
+            raise UkaiError("forbidden_statement", str(e)) from e
+
+    def merge_pool(self, pool_id: str) -> dict:
+        """Apply the pool's changes to main in one transaction and close the pool. Raises
+        merge_conflict (nothing applied) if a written table changed in main since pinning."""
+        try:
+            tables = self.backend.pool_merge(pool_id)
+        except KeyError as e:
+            raise UkaiError("unknown_pool", f"pool {pool_id} does not exist") from e
+        except MergeConflict as e:
+            raise UkaiError(
+                "merge_conflict",
+                str(e),
+                hint="Call rebase_pool to re-pin to current main (keeping your changes), "
+                "then merge again.",
+            ) from e
+        except BackendSQLError as e:
+            raise UkaiError("sql_error", str(e)) from e
+        except NotImplementedError as e:
+            raise UkaiError("forbidden_statement", str(e)) from e
+        self.cache.purge_pool(pool_id)
+        with self._mu:
+            self._pool_expiry.pop(pool_id, None)
+        return {"tables": tables}  # main snapshot ids moved, so main cache entries are stale
+
+    def rebase_pool(self, pool_id: str) -> None:
+        """Re-pin the pool to current main, keeping its delta and tombstones. Raises
+        merge_conflict if a row the pool deleted no longer exists in main."""
+        try:
+            self.backend.pool_rebase(pool_id)
+        except KeyError as e:
+            raise UkaiError("unknown_pool", f"pool {pool_id} does not exist") from e
+        except MergeConflict as e:
+            raise UkaiError(
+                "merge_conflict", str(e), hint="Discard the pool or redo the conflicting delete."
+            ) from e
+        except BackendSQLError as e:
+            raise UkaiError("sql_error", str(e)) from e
+        except NotImplementedError as e:
+            raise UkaiError("forbidden_statement", str(e)) from e
+        finally:
+            self.cache.purge_pool(pool_id)
+
+    def compare(self, session: Session, sql: str, pools: list[str | None]) -> pa.Table:
+        """Run `sql` against each pool (None = main) through run() and union the results with
+        a leading `pool` column ("main" for None). Uses the caller's agent id and budget."""
+        parts: list[pa.Table] = []
+        for pool_id in pools:
+            s = self.session(session.agent_id, session.budget, pool_id=pool_id)
+            try:
+                res = self.run(s, sql)
+            finally:
+                self.close_session(s)
+            label = pool_id if pool_id is not None else "main"
+            t = res.table
+            col = pa.array([label] * t.num_rows, type=pa.string())
+            parts.append(t.add_column(0, "pool", col))
+        if not parts:
+            return pa.table({"pool": pa.array([], type=pa.string())})
+        return pa.concat_tables(parts, promote_options="permissive")
 
     # log
     def read_log(self) -> list[dict]:

@@ -24,7 +24,8 @@ _DENIED_FUNCTIONS = frozenset(
         "current_setting",
     }
 )
-_DENIED_PREFIXES = ("pragma_", "duckdb_")
+_DENIED_PREFIXES = ("pragma_", "duckdb_", "ducklake_")
+_INTERNAL_SCHEMAS = frozenset({"ukai"})  # DuckLake backend: pool registry and metadata
 _ONLY_SELECT_HINT = "Only single read-only SELECT statements are allowed."
 
 
@@ -71,10 +72,27 @@ def check_safe(sql: str, pool_id: str | None = None) -> None:
                 raise _forbid("file or URL access is not allowed", "Query tables by bare name.")
             if table.startswith("__"):
                 raise _forbid("internal tables are not accessible", "Query tables by bare name.")
+            if schema in _INTERNAL_SCHEMAS:
+                raise _forbid("internal schemas are not accessible", "Query tables by bare name.")
             if schema.startswith("pool_") and schema != own_schema:
                 raise _forbid(
                     "pool schemas cannot be referenced directly",
                     "Use bare table names; your pool is applied automatically.",
+                )
+            if pool_id is not None and schema not in (
+                "",
+                own_schema,
+                "information_schema",
+                "pg_catalog",
+            ):
+                raise _forbid(
+                    "a pool session cannot name other schemas directly",
+                    "Use bare table names; your pool is applied automatically.",
+                )
+            if n.get("at_clause") and pool_id is not None:
+                raise _forbid(
+                    "time travel is not available inside a pool",
+                    "Pools are already pinned to their base snapshot.",
                 )
             if catalog not in ("", "memory"):
                 raise _forbid("other catalogs are not accessible", "Query tables by bare name.")

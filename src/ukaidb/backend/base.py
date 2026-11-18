@@ -22,6 +22,15 @@ Contract rules (enforced by tests/test_backend_contract.py):
     failure). The engine uses it to answer a query from a cached result (derivation cache).
   * execute() runs read statements for agents. Writes go through the admin/pool methods,
     which bump snapshot ids.
+  * Pools v2 (pinned pools; docs/DECISIONS.md "Phase 5 contracts"): a pool is pinned to the base
+    state it was created from (main at creation, or the parent pool's state for nested pools), so
+    later writes to main never show up in it. Its state = pinned base minus tombstones plus a
+    private delta. pool_delete / pool_update / pool_diff / pool_merge / pool_rebase and
+    create_pool(parent=...) are v2-only: DuckDBBackend (Phase 1 overlay pools, append-only)
+    raises NotImplementedError for them; DuckLakeBackend implements them. Backends receive
+    already-validated predicate and SET text from the engine and never see agent SQL otherwise.
+  * pool_merge is atomic (all tables or none) and raises MergeConflict, applying nothing, when a
+    written table's main version moved since the pool pinned it.
 """
 
 from __future__ import annotations
@@ -61,6 +70,10 @@ class Interrupted(Exception):
     """Raised by execute() when the session's statement was interrupted."""
 
 
+class MergeConflict(Exception):
+    """Raised by pool_merge()/pool_rebase() when main moved under the pool's changes."""
+
+
 class BackendSQLError(Exception):
     """Raised by execute()/explain() for parse, bind or runtime SQL errors."""
 
@@ -84,10 +97,21 @@ class Backend(Protocol):
     def load_table(self, name: str, data: pa.Table) -> None: ...  # create or replace
     def append(self, name: str, data: pa.Table) -> None: ...
 
-    # pools (overlay: base table UNION ALL private delta)
-    def create_pool(self, pool_id: str) -> None: ...
+    # pools (overlay or pinned, see the module docstring)
+    def create_pool(self, pool_id: str, parent: str | None = None) -> None: ...
     def discard_pool(self, pool_id: str) -> None: ...
     def pool_append(self, pool_id: str, table: str, data: pa.Table) -> None: ...
     def pools(self) -> list[str]: ...
+
+    # pools v2 (predicate/assignment text is pre-validated by the engine)
+    def pool_delete(self, pool_id: str, table: str, where: str) -> int: ...
+    def pool_update(
+        self, pool_id: str, table: str, assignments: list[tuple[str, str]], where: str
+    ) -> int: ...
+    def pool_diff(self, pool_id: str, table: str) -> dict[str, pa.Table]: ...  # added, removed
+    def pool_merge(
+        self, pool_id: str
+    ) -> dict[str, dict[str, int]]: ...  # {table: {added, removed}}
+    def pool_rebase(self, pool_id: str) -> None: ...
 
     def close(self) -> None: ...

@@ -276,3 +276,30 @@ Reading:
 - Live agents confirm the replay: derivation answers about 8% of queries on top of exact caching (replay predicted about 10%), with no wrong answers and no change in accuracy.
 - The scan saving here is small (-4.5%) and within run-to-run noise: two B runs of the same setup scanned 412M and 340M rows. The derived queries were mostly cheap re-asks (smaller LIMIT, renamed columns).
 - LLM tokens and cost are unchanged, as expected: derivation saves database work only.
+
+## Phase 5: pinned pools on DuckLake, microbenchmark (2026-11-18)
+
+Command: `uv run python -m ukaidb.bench.branchbench --root data/lake_bench --source data/real.duckdb`. Data REAL (taxi, 9,554,778 rows), timings REAL wall-clock medians on one laptop through the AgentEngine API (cache disabled). Read query: `SELECT pu_location_id, count(*), sum(total_amount) FROM taxi GROUP BY 1`. Each nesting level deletes 1,000 rows and appends 1,000. Each live pool has a 1,000-row delete and a 1,000-row append.
+
+| measurement | result | note |
+|---|---|---|
+| load taxi into DuckLake | 609.7 ms | 9,554,778 rows |
+| create_pool (root, metadata-only) | 57.0 ms | median of 20 |
+| discard_pool | 40.4 ms | median of 20 |
+| parquet bytes before / after 10 create_pool | 194,245,293 / 194,245,293 | files 1 -> 1 |
+| read: main | 28.3 ms | median of 5 |
+| read: nested depth 1 | 47.9 ms | median of 5 |
+| read: nested depth 2 | 63.8 ms | median of 5 |
+| read: nested depth 4 | 112.8 ms | median of 5 |
+| read: nested depth 8 | 303.9 ms | median of 5 |
+| read: main with 1 / 10 / 100 live pools | 28.7 / 29.6 / 27.9 ms | median of 5 |
+| read: pool #1 with 1 / 10 / 100 live pools | 49.0 / 47.3 / 48.3 ms | median of 5 |
+| pool_delete of 1,000 rows | 58.1 ms | median of 5 |
+| pool_update of 1,000 rows | 145.3 ms | median of 5 |
+| pool_append of 1,000 rows | 93.9 ms | median of 5 |
+| merge_pool (delete 1,000 + append 1,000) | 186.3 ms | median of 3 |
+
+Reading:
+- create_pool adds no Parquet files (bytes and file count unchanged): it writes registry rows and views only.
+- Read cost grows with nesting depth (each level adds one more pinned source and anti-join) and is flat in the number of live pools.
+- Only one run was made; the first read of each query is a discarded warm-up. No numbers were tuned.
