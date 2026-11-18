@@ -125,3 +125,19 @@ def test_forbidden(q):
 )
 def test_allowed(q):
     check_safe(q)
+
+
+def test_output_name_casing_is_preserved():
+    # DuckDB names unaliased expressions from their text: sum(FARE) vs sum(fare).
+    assert (
+        fingerprint("SELECT sum(FARE) FROM trips").exact
+        != fingerprint("SELECT sum(fare) FROM trips").exact
+    )
+    # plain column refs take the catalog name, so casing there is still normalized
+    assert (
+        fingerprint("SELECT CITY FROM trips").exact == fingerprint("SELECT city FROM trips").exact
+    )
+    assert (
+        fingerprint("SELECT sum(FARE) AS f FROM trips").exact
+        == fingerprint("SELECT sum(fare) AS f FROM trips").exact
+    )

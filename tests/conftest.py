@@ -12,7 +12,7 @@ from ukaidb.engine.api import AgentEngine
 N_TRIPS = 50_000
 N_BIG = 1_000_000
 # Runaway query: 1e12 pair comparisons; never finishes on a laptop.
-RUNAWAY = "SELECT count(*) FROM big a, big b WHERE a.x + b.x = -1"
+RUNAWAY = "SELECT count(*) FROM big a, big b WHERE (a.x + b.x) % 1000003 = -1"
 
 
 class CountingBackend(DuckDBBackend):
