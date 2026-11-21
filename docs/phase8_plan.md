@@ -64,7 +64,7 @@ Interfaces: `ukai explain "<sql>" [--json]`; MCP tool `explain_query` (11 tools)
 
 ## 8C. `stats`: per-shape summary
 
-`AgentEngine.stats(by="shape", since=None)`, computed from the query log only (rebuildable, no new state). One row per shape hash:
+`AgentEngine.query_stats(by="shape", since=None)` (the existing `stats()` stays as the in-memory counters), computed from the query log only (rebuildable, no new state). One row per shape hash:
 
 `calls, executed, cache_hit, derived, deduped, replay, rejected, killed, error, agents, rows_scanned, rows_saved, p50_ms, p95_ms, example_sql`
 

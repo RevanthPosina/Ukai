@@ -109,3 +109,53 @@ One line each: decision, why, date.
     - edges(src, dst, kind, event_id)
     - nodes(id, kind, pool_id, agent_id, task_id, ts)
   - Query-level provenance only, not tuple-level. 2026-11-18
+
+## Phase 8 contracts
+
+- **8A. Row-level merge conflicts** (adapted from PG19 logical-replication conflict detection). 2026-11-20
+  - Row identity is the DuckLake rowid. It is stable under in-place UPDATE (checked 2026-11-20). An engine merge rewrites updated rows as delete + insert, so they get new rowids.
+  - Tombstones record the op: `__tomb_<t>(layer, rid, op)` with op in {delete, update}. A tombstone table without `op` (older lakes) reads as delete.
+  - **Check.** Both `merge_pool` and `rebase_pool` run a row-level check on every layer-0 tombstone. They compare the row at the pool's pinned base version (time travel) with current main, using `hash` of all user columns:
+
+    | Current main | Pool op | Type |
+    |---|---|---|
+    | identical | any | no conflict |
+    | rowid present, content differs | any | `update_differs` |
+    | rowid gone | update | `update_deleted` |
+    | rowid gone | delete | `delete_missing` |
+    | table replaced since pinning (generation changed) | any | `table_replaced` |
+
+    - Merge also keeps its table-level check: a written table whose engine token moved still raises `merge_conflict` and needs a rebase.
+    - The row-level check is what catches writers outside the engine, which don't move tokens.
+  - **Policy.** `on_conflict` is "abort" (the default) or "skip_delete_missing" on merge_pool, rebase_pool and check_pool.
+    - The skip policy drops the affected tombstones. Every other type always aborts.
+    - Abort is the default, unlike PG's skip, for two reasons. An agent's cleanup count would otherwise change silently. And a row updated by another pool's merge looks deleted (new rowid), so `delete_missing` can hide an update-versus-delete conflict.
+  - **Report.**
+    - `MergeConflict(message, report)`: `report = {"moved_tables": [...], "conflicts": {type: n}, "rows": [{"table", "rid", "type", "pool_op"}] (at most 20)}`.
+    - `UkaiError` gains an optional `details: dict | None`, set to the report for `merge_conflict`. `to_dict()` includes it.
+  - **check_pool.** `AgentEngine.check_pool(pool_id, on_conflict="abort")` returns `{"mergeable": bool, "rebase_ok": bool, **report}` and changes nothing:
+    - `rebase_ok`: no row conflicts left after the policy.
+    - `mergeable`: `rebase_ok` and no moved tables.
+  - **Events.** A failed merge or rebase writes no event. A successful one under the skip policy puts `{"skipped": {"delete_missing": n}}` in each affected table's event `details`.
+  - **MCP.** New tools `rebase_pool(pool_id, on_conflict="abort")` and `check_pool(pool_id, on_conflict="abort")`. `merge_pool` gains `on_conflict`. All three are owner-only. The review found the merge_conflict hint told agents to call `rebase_pool`, which MCP didn't expose.
+- **8B. explain** (adapted from PG19's EXPLAIN Memoize estimates). 2026-11-20
+  - `AgentEngine.explain(session, sql, params=None) -> dict` returns:
+    - `safety`: "ok", or the error code
+    - `fp_exact`, `fp_shape`, `snapshot_ids`
+    - `would_serve`: cache_hit | derived | inflight | execute
+    - `source_query_id`: the query whose result would be reused; None for execute
+    - `est_scan_rows`, `scan_nodes`
+    - `admission`: "admit", or the error code
+    - `warnings`: lint codes, excluding repeated_query
+  - Explain never raises for safety, budget or quota reasons; it reports them. It does raise UkaiError for unknown_pool.
+  - Side effects: none. No query-log row, no cache access that changes LRU or hit stats, no single-flight registration, no quota debit, no repeated_query state.
+  - `estimate()` keeps its keys.
+  - Interfaces: CLI `ukai explain SQL [--json]`; MCP tool `explain_query(sql, pool_id=None)`. The MCP tool returns `source_query_id` only for the caller's own queries, else `"another agent's result"`.
+- **8C. stats** (adapted from pg_stat_statements). 2026-11-20
+  - `AgentEngine.query_stats(by="shape"|"agent"|"task", since=None) -> list[dict]` (named so as not to clash with the existing `stats()` counters) is computed from the query log only, sorted by calls descending.
+  - Row keys: key, calls, executed, cache_hit, derived, deduped, replay, rejected, killed, error, agents, rows_scanned, rows_saved, p50_ms, p95_ms, example_sql.
+  - Definitions:
+    - `replay` counts rows with replay_of set; those rows are not also counted under their outcome.
+    - `rows_scanned` sums actual_scan_rows.
+    - `rows_saved` sums, over reused rows (cache_hit, derived, deduped, replay), the actual_scan_rows of the executed query found by following served_from/replay_of to the root.
+  - CLI: `ukai stats [--by ...] [--top N] [--json]`.
