@@ -31,7 +31,6 @@ from ukaidb.engine.session import Session
 
 TOOL_NAMES: tuple[str, ...] = (
     "run_query",
-    "estimate_cost",
     "explain_query",
     "get_schema",
     "create_pool",
@@ -165,13 +164,6 @@ class UkaiTools:
         payload = {k: v for k, v in out.items() if k != "status"}
         # the id is the agent's own: it feeds explain_result and carries no cross-agent data
         return _ok(result=render_tool_result(payload), query_id=box.last_query_id)
-
-    @_guard
-    def estimate_cost(self, sql: str, pool_id: str | None = None) -> dict[str, Any]:
-        if pool_id is not None:
-            self._owned(pool_id, "estimate_cost")
-        s, _ = self._reader(pool_id)
-        return _ok(**self.engine.estimate(s, sql))
 
     @_guard
     def explain_query(self, sql: str, pool_id: str | None = None) -> dict[str, Any]:
@@ -407,19 +399,10 @@ def build_server(engine: AgentEngine, agent_id: str = "mcp"):
         return tools.run_query(sql, pool_id)
 
     @server.tool(
-        name="estimate_cost",
-        description=(
-            "Estimate the scan cost of a SELECT without running it (est_scan_rows, scan nodes, "
-            f"whether it is cached and whether the budget would admit it). {pool_arg}"
-        ),
-    )
-    def estimate_cost(sql: str, pool_id: str | None = None) -> dict[str, Any]:
-        return tools.estimate_cost(sql, pool_id)
-
-    @server.tool(
         name="explain_query",
         description=(
-            "Dry run of run_query that changes nothing: how the engine would serve this SELECT "
+            "Estimate a SELECT without running it (a dry run that changes nothing): how the "
+            "engine would serve it "
             "(would_serve: cache_hit, derived, inflight or execute), source_query_id (yours, or "
             '"another agent\'s result"), est_scan_rows, scan_nodes, whether the budget would '
             f"admit it (admission) and lint warnings. {pool_arg}"

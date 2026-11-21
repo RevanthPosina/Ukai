@@ -45,7 +45,7 @@ class FakeClaude:
         p1 = self.pools[0] if self.pools else None
         steps = [
             lambda: _use(n, "get_schema"),
-            lambda: _use(n, "estimate_cost", sql=COUNT),
+            lambda: _use(n, "explain_query", sql=COUNT),
             lambda: _use(n, "run_query", sql=COUNT),
             lambda: _use(n, "create_pool", name="cleanup"),
             lambda: _use(
@@ -59,7 +59,6 @@ class FakeClaude:
             lambda: _use(n, "rebase_pool", pool_id=p1),
             lambda: _use(n, "merge_pool", pool_id=p1),
             lambda: _use(n, "explain_result", query_id=self.qid),
-            lambda: _use(n, "explain_query", sql=COUNT),
         ]
         usage = SimpleNamespace(input_tokens=1000, output_tokens=50)
         if n < len(steps):

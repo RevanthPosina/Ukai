@@ -43,7 +43,7 @@ def test_stdio_roundtrip(tmp_path):
     async def go():
         async with Client(params) as c:
             names = {t.name for t in (await c.list_tools()).tools}
-            assert names == set(TOOL_NAMES) and len(names) == 13
+            assert names == set(TOOL_NAMES) and len(names) == 12
             r = await c.call_tool("run_query", {"sql": "SELECT count(*) AS n FROM trips"})
             assert not r.is_error and _payload(r)["rows"] == [[N]]
             r = await c.call_tool("create_pool", {"name": "t"})

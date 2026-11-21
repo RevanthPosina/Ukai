@@ -417,3 +417,5 @@ Command: `uv run python -m ukaidb.bench.overhead --runs data/runs/20261118-12404
 Relative overhead is unchanged: warm was +30.8% in Phase 6, +31.1% now. The raw DuckDB side was also about 8% slower this run (5,992 vs 5,552 ms), so the +0.45 ms change in the median is within machine noise.
 
 MCP tool list size, measured by serialising name + description + input schema from `build_server(...).list_tools()`: 13 tools, 3,655 characters. The 3 new tools account for 992 of them (rebase_pool 349, check_pool 238, explain_query 405). That's roughly 250 more input tokens per request for MCP clients. The benchmark harness uses its own 3 tools and is unaffected.
+
+After folding `estimate_cost` into `explain_query` (2026-11-21), the same measurement gives 12 tools and 3,412 characters, down 243 from 3,655. `explain_query`'s description grew slightly, because it now also says it is the estimate tool.

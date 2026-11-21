@@ -37,7 +37,8 @@ SYSTEM = (
 
 TASK = """Do these steps in order using the tools:
 1. Inspect the schema (get_schema).
-2. Estimate the cost of: SELECT count(*) AS n FROM taxi WHERE total_amount < 0 (estimate_cost).
+2. Estimate, without running it: SELECT count(*) AS n FROM taxi WHERE total_amount < 0
+   (explain_query).
 3. Run that query (run_query) and note the count.
 4. Create a pool named cleanup (create_pool).
 5. In that pool, delete the trips of taxi with negative total_amount (pool_write, op=delete,
@@ -45,7 +46,8 @@ TASK = """Do these steps in order using the tools:
 6. Compare the same count query in main and in the pool (compare, pools ["main", <pool_id>]).
 7. Show how the pool differs from main for taxi (diff_pool).
 8. Create a second pool named scratch, then discard it (create_pool, discard_pool).
-9. Merge the cleanup pool into main (merge_pool), then run the count query once more to
+9. Check the cleanup pool for conflicts with main (check_pool), rebase it onto current main
+   (rebase_pool), then merge it into main (merge_pool) and run the count query once more to
    confirm main now has no negative trips.
 10. Explain the result of your step-3 query (explain_result with its query_id from step 3) and
    say whether it is now stale and which event made it so.

@@ -5,7 +5,7 @@ An agent-aware control layer over an embedded columnar engine (DuckDB, with Duck
 1. **Reuses work across agents:** an exact-result cache, single-flight dedup of identical in-flight queries, and *derivation* (answering a query from a cached broader result).
 2. **Bounds cost:** a pre-execution estimate, admission against per-session budgets and per-agent quotas, a wall-time kill that only touches the offending session, and structured errors with hints.
 3. **Gives agents private branches ("pools"):** each pool is pinned to the snapshot it was created from and supports append, delete, update, diff, merge, rebase, nesting and cross-pool compare. Creating one is metadata-only. Merge and rebase detect row-level conflicts (`update_differs`, `update_deleted`, `delete_missing`, `table_replaced`, named after PostgreSQL's logical-replication conflict types), including rows changed by writers outside the engine, and `check_pool` reports them without changing anything.
-4. **Speaks MCP:** thirteen tools, so Claude (or any MCP client) can use all of the above.
+4. **Speaks MCP:** twelve tools, so Claude (or any MCP client) can use all of the above.
 5. **Shows its work:** `ukai explain` is a dry run that reports what the pipeline would do with a query (cache hit, derived, in-flight or execute, the estimate, the admission decision and lint warnings) without running it. `ukai stats` summarises the query log per query shape, like `pg_stat_statements`.
 6. **Explains its answers:** a provenance graph over the query log and a write-event log answers where an answer came from, what a merge or append made stale, and why a cached result was invalidated (`ukai lineage`, `ukai impact`, `ukai why`, the `explain_result` tool, Parquet export).
 
@@ -46,7 +46,7 @@ flowchart LR
     C1[Claude agent] --- C2[Claude agent] --- MCP[MCP client]
   end
   C1 & C2 --> TB[agents/tools.py<br/>untrusted-data envelope]
-  MCP --> SRV[server/mcp.py<br/>13 tools, per-agent pools]
+  MCP --> SRV[server/mcp.py<br/>12 tools, per-agent pools]
   TB & SRV --> E[engine/api.py AgentEngine]
   subgraph Engine run pipeline
     E --> S1[1 safety] --> S2[2 fingerprint] --> S3[3 snapshot ids] --> S4[4 idempotency]

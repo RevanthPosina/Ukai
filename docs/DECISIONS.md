@@ -159,3 +159,4 @@ One line each: decision, why, date.
     - `rows_scanned` sums actual_scan_rows.
     - `rows_saved` sums, over reused rows (cache_hit, derived, deduped, replay), the actual_scan_rows of the executed query found by following served_from/replay_of to the root.
   - CLI: `ukai stats [--by ...] [--top N] [--json]`.
+- **MCP: `estimate_cost` folded into `explain_query`** (2026-11-21, user approved). `explain_query` returns a superset of what `estimate_cost` did: `would_serve == "cache_hit"` replaces `cached`, and `admission == "admit"` replaces `would_admit`. Two near-identical tools could make an agent pick the wrong one, and removing it saves 262 characters of tool list per request. The MCP server now has 12 tools. `AgentEngine.estimate()` is unchanged. The live demo task now also asks for `check_pool` and `rebase_pool`, which the Phase 8A tool additions had left out of it.

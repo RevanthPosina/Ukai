@@ -58,7 +58,7 @@ Extend the existing `estimate()` dry run into `AgentEngine.explain(session, sql,
 
 Rules: explain never writes the query log, never touches the cache, single-flight or quotas, and doesn't count toward `repeated_query`. `estimate()` keeps its current keys (a subset) for compatibility.
 
-Interfaces: `ukai explain "<sql>" [--json]`; MCP tool `explain_query`. With 8A's `rebase_pool` and `check_pool` that makes 13 tools. The MCP tool doesn't reveal other agents' query ids. It returns `source: "another agent's result"` instead, consistent with `explain_result`.
+Interfaces: `ukai explain "<sql>" [--json]`; MCP tool `explain_query`. With 8A's `rebase_pool` and `check_pool` that made 13 tools; on 2026-11-21 `estimate_cost` was folded into `explain_query`, leaving 12. The MCP tool doesn't reveal other agents' query ids. It returns `source: "another agent's result"` instead, consistent with `explain_result`.
 
 **Acceptance tests** (`tests/test_explain.py`): one case for each `would_serve` value, matched by the following `run()` outcome; a denied statement gives the safety code; an over-budget query gives the admission code and running it gives that code; the log row count is unchanged after explain; derivation agrees with run() on the derive test cases; MCP id hiding.
 

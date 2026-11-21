@@ -23,7 +23,6 @@ pytestmark = pytest.mark.ducklake
 N = 2_000
 EXPECTED_TOOLS = {
     "run_query",
-    "estimate_cost",
     "explain_query",
     "get_schema",
     "create_pool",
@@ -76,8 +75,10 @@ def test_errors_are_structured(tools):
 
 
 def test_estimate_and_schema(tools):
-    est = tools.estimate_cost("SELECT * FROM trips LIMIT 5")
+    est = tools.explain_query("SELECT * FROM trips LIMIT 5")  # estimate_cost was folded in here
     assert est["status"] == "ok" and est["est_scan_rows"] <= 5
+    assert (est["would_serve"], est["admission"]) == ("execute", "admit")
+    assert "estimate_cost" not in TOOL_NAMES
     schema = data(tools.get_schema())
     assert {t["name"] for t in schema["tables"]} == {"trips"}
 
