@@ -86,6 +86,13 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--raw-dir", default="data/raw")
     p.add_argument("--runs-dir", default=DEFAULT_OUT)
 
+    p = sub.add_parser(
+        "stash-replay", help="offline: per-shape stashed estimates vs the planner (Phase 8D)"
+    )
+    p.add_argument("--runs", nargs="+", required=True, help="run dirs")
+    p.add_argument("--condition", default="A,B,D")
+    p.add_argument("--json", action="store_true")
+
     p = sub.add_parser("report", help="metrics for a finished run")
     p.add_argument("--run", required=True)
     p.add_argument("--tasks", default=None)
@@ -319,6 +326,14 @@ def cmd_reproduce(a: argparse.Namespace) -> int:
     )
 
 
+def cmd_stash_replay(a) -> int:
+    from ukaidb.bench import stash_replay as SR
+
+    rep = SR.run([Path(r) for r in a.runs], tuple(a.condition.split(",")))
+    print(json.dumps(rep, indent=2) if a.json else SR.format_report(rep))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     return {
@@ -329,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         "replay": cmd_replay,
         "engine-replay": cmd_engine_replay,
         "reproduce": cmd_reproduce,
+        "stash-replay": cmd_stash_replay,
     }[a.cmd](a)
 
 

@@ -378,3 +378,20 @@ Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (the task no
 |---|---|---|---|---|
 | 1 ($0.0093) | already cleaned by the earlier 9-tool session | 10 of 10 | Delete and merge changed 0 rows; explain_result correctly reported the step-3 result still current (why_invalidated empty). | docs/mcp_session_clean_lake.md |
 | 2 ($0.0097) | rebuilt fresh with `ukai lake init --force` | 10 of 10 | Main went from 115,895 negative trips to 0; explain_result reported the step-3 result stale, invalidated by the merge event, with lineage back to the original load event. | docs/mcp_session.md |
+
+## Phase 8D stash replay: per-shape stashed estimates vs the planner (2026-11-20, offline, $0, REAL logged workload)
+
+Command: `uv run python -m ukaidb.bench stash-replay --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --condition A,B,D` (the 3-seed Phase 6 headline logs, open + held-out; 18 seed streams). Adapted from PG19 `pg_stash_advice`. For each executed row in ts order, the stash estimate is the median actual_scan_rows of at least 3 earlier executed rows with the same fp_shape and snapshot ids. Error = |est - actual| / max(actual, 1). Caps are hypothetical: the headline runs had no scan budget.
+
+| | rows | p50 error | p90 error |
+|---|---|---|---|
+| planner, all 1,288 executed rows | 1,288 | 0.710 | 1.552 |
+| planner, rows the stash covers | 266 | 0.323 | 1.884 |
+| stash, rows it covers | 266 | 0.000 | 0.000 |
+| covered rows whose exact SQL had not run before: planner | 4 | 0.000 | 0.800 |
+| the same 4 rows: stash | 4 | 0.000 | 0.310 |
+
+- All 266 covered rows are in condition A (no cache), and 262 of them repeat SQL that had already executed. With the cache on (B and D), those are cache hits and never reach admission, so coverage is 0 in B and in D.
+- With max(planner, stash) at admission, the new rejections were all of queries whose actual scan exceeded the cap: 3 at 1M, 57 at 5M, 2 at 10M rows. 0 queries that fit were rejected. These counts include A's exact repeats.
+- **Decision: do not ship.** The rule fixed in the plan (stash p90 at most half the planner's, and 0 wrong rejections) passes literally at 0.000 vs 1.884. That pass is an artefact of exact repeats in a condition with no cache. I refined the rule after seeing this first run: the verdict now uses only covered rows whose exact SQL had not run before, and needs at least 30 of them. There were 4, so the verdict is "insufficient data". The stash idea needs a workload with many distinct literals per shape, which these logs don't have.
+- A side finding: the planner's estimate is often below the real scan. At a 5M-row cap it would have admitted 57 executions that scanned more. The Phase 3 figure (p90 under 1×) used a different subset and metric; both figures stand as measured.
