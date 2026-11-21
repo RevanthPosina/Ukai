@@ -20,6 +20,16 @@ UkaiDB doesn't claim new techniques. It combines published ones behind one agent
 | 5 | Grounding side-channel and shared memory | CIDR 2026 "Agent-First" ([arXiv 2509.00997](https://arxiv.org/abs/2509.00997)): hints cut queries ~18%, "sleeper agent" feedback; semantic-layer benchmark ([arXiv 2604.25149](https://www.emergentmind.com/papers/2604.25149)); Snowflake ontology hints (vendor, -39% tool calls) | Tool results carry side info: cost estimate, "an earlier attempt already ran an equivalent query", table grain/join-key notes. Optional shared notes store across attempts of one task. | Queries and LLM tokens per attempt, accuracy, at 10 attempts. | ~$0.3 |
 | 6 | Approximate answers while exploring | CIDR 2026 phase tags and early termination; Sample+Seek (SIGMOD 2016); PilotDB ([arXiv 2503.21087](https://arxiv.org/pdf/2503.21087)) | `run_query(approx=True)`: DuckDB TABLESAMPLE with a confidence interval, clearly labelled approximate; exact on submit. | Scan rows during exploration; accuracy unchanged. | ~$0.2 |
 
+## PostgreSQL 19 (added 2026-11-20, Phase 8)
+
+Source: the [PostgreSQL 19 release notes](https://www.postgresql.org/docs/19/release-19.html) (released 2026-11-19). Each item below names what we adapted and where.
+
+- Logical-replication conflict detection (`retain_dead_tuples`, conflict types such as `update_deleted`, per-type counts in `pg_stat_subscription_stats`) → 8A row-level merge conflicts. The type names follow PG's; per-type counts go in the event log.
+- EXPLAIN's Memoize cache estimates and `EXPLAIN (IO)` → 8B `explain`, a dry run of the reuse and admission pipeline.
+- `pg_stat_statements` → 8C `query_stats` per query shape.
+- `pg_stash_advice` (advice stored per query ID) → 8D stashed estimates per shape. Measured and not shipped (results.md).
+- Analogues we already had, used for comparison only: `INSERT ... ON CONFLICT DO SELECT ... RETURNING` (our idempotency replay); `WAIT FOR LSN` read-your-writes (our snapshot tokens in cache keys).
+
 ## Deliberately out of scope
 
 - Shared/cooperative scans across different concurrent queries (Cooperative Scans, VLDB 2007; SharedDB, VLDB 2012): needs executor changes inside DuckDB. Cite as related work only.

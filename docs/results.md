@@ -395,3 +395,12 @@ Command: `uv run python -m ukaidb.bench stash-replay --runs data/runs/20261118-1
 - With max(planner, stash) at admission, the new rejections were all of queries whose actual scan exceeded the cap: 3 at 1M, 57 at 5M, 2 at 10M rows. 0 queries that fit were rejected. These counts include A's exact repeats.
 - **Decision: do not ship.** The rule fixed in the plan (stash p90 at most half the planner's, and 0 wrong rejections) passes literally at 0.000 vs 1.884. That pass is an artefact of exact repeats in a condition with no cache. I refined the rule after seeing this first run: the verdict now uses only covered rows whose exact SQL had not run before, and needs at least 30 of them. There were 4, so the verdict is "insufficient data". The stash idea needs a workload with many distinct literals per shape, which these logs don't have.
 - A side finding: the planner's estimate is often below the real scan. At a 5M-row cap it would have admitted 57 executions that scanned more. The Phase 3 figure (p90 under 1×) used a different subset and metric; both figures stand as measured.
+
+## Phase 8A cost of row-level conflict checks (2026-11-20, REAL data, REAL timings)
+
+- Command: `uv run python -m ukaidb.bench.branchbench --root data/lake_bench --source data/real.duckdb` (same as Phase 5).
+  - `merge_pool` (delete 1,000 + append 1,000 rows): 226.4 ms median of 3, vs 186 ms in Phase 5. Merge now also runs the row-level check.
+  - The other rows are within noise of Phase 5: create_pool 60.6 ms; reads 31.9 ms on main, 46-48 ms in a pool, 312.0 ms eight levels deep; flat with 100 live pools.
+- Large case: an ad-hoc script on the same bench lake (one run, not part of branchbench).
+  - The script creates a pool, runs `pool_delete(w, "taxi", "fare_amount < 0")`, then calls `check_pool` 5 times and `merge_pool` once.
+  - The bench lake had 136,544 such rows. check_pool took 237.0 ms (median of 5) and found no conflicts. The merge took 332.4 ms and removed 136,544 rows.

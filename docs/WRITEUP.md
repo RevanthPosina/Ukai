@@ -71,6 +71,19 @@ Once agents share caches and branches, "is this answer still true?" becomes a re
 
 It is all rebuilt from the two logs. An independent recursive SQL query over the exported Parquet graph gives the same answers. In a live MCP session, after merging its cleanup, Claude asked why its earlier count was out of date, and the tool named the merge event.
 
+## Finding 7: borrowing from PostgreSQL 19
+
+PostgreSQL 19 came out on 2026-11-19. Most of the release is transactional and replication work, but four ideas carried over:
+
+- **Row-level conflicts, from logical replication's conflict types.** Merge and rebase now compare each row a pool deleted or updated, at the pool's pinned version, with current main.
+  - The comparison is by rowid and a hash of the row. Conflicts are classified as `update_differs`, `update_deleted`, `delete_missing` or `table_replaced`.
+  - This closed a real gap. DuckLake keeps the rowid on an in-place update, so a row changed by a writer outside the engine used to pass the old check, and the pool's merge then silently overwrote it.
+  - Abort is the default, unlike PG's skip for `delete_missing`. Without primary keys, a row that another pool's merge updated looks deleted.
+  - Cost: +40 ms on a 1,000-row merge. Checking 136,544 tombstones on 9.55M rows takes 237 ms.
+- **`explain`, from EXPLAIN's cache estimates.** A dry run reports what the pipeline would do (cache hit, derive, join an in-flight query, or execute) and whether admission would pass, with no side effects.
+- **`stats`, from `pg_stat_statements`.** A per-shape summary of the query log.
+- **Stashed estimates, from `pg_stash_advice`: not shipped.** The plan's own ship rule passed at first. On inspection, 262 of the 266 queries it covered were exact repeats in the no-cache condition. With the cache on, nothing was covered.
+
 ## Things that didn't work, briefly
 
 - Sorting the taxi table by time: -0.7% wall time. The data was already 0.956 time-correlated, so DuckDB's zonemaps were doing the job.

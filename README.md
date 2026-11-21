@@ -1,12 +1,13 @@
 # UkaiDB
 
-An agent-aware control layer over an embedded columnar engine (DuckDB, with DuckLake for branching). It sits between LLM agents and the data, and it does four things:
+An agent-aware control layer over an embedded columnar engine (DuckDB, with DuckLake for branching). It sits between LLM agents and the data, and it does six things:
 
 1. **Reuses work across agents:** an exact-result cache, single-flight dedup of identical in-flight queries, and *derivation* (answering a query from a cached broader result).
 2. **Bounds cost:** a pre-execution estimate, admission against per-session budgets and per-agent quotas, a wall-time kill that only touches the offending session, and structured errors with hints.
-3. **Gives agents private branches ("pools"):** each pool is pinned to the snapshot it was created from and supports append, delete, update, diff, merge (with conflict detection), rebase, nesting and cross-pool compare. Creating one is metadata-only.
-4. **Speaks MCP:** ten tools, so Claude (or any MCP client) can use all of the above.
-5. **Explains its answers:** a provenance graph over the query log and a write-event log answers where an answer came from, what a merge or append made stale, and why a cached result was invalidated (`ukai lineage`, `ukai impact`, `ukai why`, the `explain_result` tool, Parquet export).
+3. **Gives agents private branches ("pools"):** each pool is pinned to the snapshot it was created from and supports append, delete, update, diff, merge, rebase, nesting and cross-pool compare. Creating one is metadata-only. Merge and rebase detect row-level conflicts (`update_differs`, `update_deleted`, `delete_missing`, `table_replaced`, named after PostgreSQL's logical-replication conflict types), including rows changed by writers outside the engine, and `check_pool` reports them without changing anything.
+4. **Speaks MCP:** thirteen tools, so Claude (or any MCP client) can use all of the above.
+5. **Shows its work:** `ukai explain` is a dry run that reports what the pipeline would do with a query (cache hit, derived, in-flight or execute, the estimate, the admission decision and lint warnings) without running it. `ukai stats` summarises the query log per query shape, like `pg_stat_statements`.
+6. **Explains its answers:** a provenance graph over the query log and a write-event log answers where an answer came from, what a merge or append made stale, and why a cached result was invalidated (`ukai lineage`, `ukai impact`, `ukai why`, the `explain_result` tool, Parquet export).
 
 The name comes from *ukai*, Japanese cormorant fishing: trained birds on a leash fetch exactly what is needed. Agents are the cormorants and budgets are the leash.
 
@@ -32,6 +33,7 @@ All numbers come from [docs/results.md](docs/results.md), which lists the exact 
 ### What did not work (also measured)
 
 - **Single-attempt agents don't repeat themselves.** With 1 attempt per question, duplicate queries were 0% and the cache saved nothing. Reuse pays off for fan-out workloads (best-of-k, parallel agents on the same question).
+- **Stashed per-shape estimates (from PG19 `pg_stash_advice`) had nothing to work on.** With the cache on, 0 executed queries had three earlier runs of the same shape. In the no-cache condition, 262 of the 266 covered queries were exact repeats, which the cache would have served anyway. Not shipped.
 - **Scorecard feedback to the agent did not help.** On held-out tasks it changed neither accuracy (95% vs 94%) nor cost, and its cross-join warning was 27 of 27 false positives (since fixed).
 - **Roll-up and filter-subsumption derivation found 0 opportunities** on this workload, so only the "project" rule (rename, column subset, LIMIT prefix, reorder) ships.
 - **Sorting the table by time:** -0.7% wall time. The data was already 0.956 time-correlated.
@@ -44,7 +46,7 @@ flowchart LR
     C1[Claude agent] --- C2[Claude agent] --- MCP[MCP client]
   end
   C1 & C2 --> TB[agents/tools.py<br/>untrusted-data envelope]
-  MCP --> SRV[server/mcp.py<br/>9 tools, per-agent pools]
+  MCP --> SRV[server/mcp.py<br/>13 tools, per-agent pools]
   TB & SRV --> E[engine/api.py AgentEngine]
   subgraph Engine run pipeline
     E --> S1[1 safety] --> S2[2 fingerprint] --> S3[3 snapshot ids] --> S4[4 idempotency]
@@ -63,7 +65,7 @@ Every `run()` appends exactly one log row, and the cache can be rebuilt from the
 
 ```bash
 uv sync
-uv run pytest -q                       # 299 tests
+uv run pytest -q                       # 351 tests
 uv run ukai init --synthetic 50000     # small synthetic tables
 uv run ukai run "SELECT city, count(*) FROM trips GROUP BY 1" --json
 ```
@@ -93,8 +95,8 @@ uv run python -m ukaidb.bench reproduce --paid --max-usd 2.5
 
 - One model (Claude Haiku), 40 tasks (20 used in the headline), one laptop. Savings are database work only: LLM tokens are flat across conditions.
 - Derivation is limited to rename, subset, LIMIT prefix and reorder. Parameterized queries are not derived.
-- Pools: nested pools cannot be merged or rebased yet; in-place updates to main rows made outside the engine are not detected as merge conflicts; TTLs are in memory; discarded pools' files remain until DuckLake snapshot expiry.
-- Snapshot ids track writes made through the engine only.
+- Pools: nested pools cannot be merged or rebased yet. Row identity is the DuckLake rowid, and tables have no primary keys, so a row updated by another pool's merge (which rewrites it under a new rowid) is reported as `delete_missing`, and inserts of duplicate keys aren't detected. TTLs are in memory; discarded pools' files remain until DuckLake snapshot expiry.
+- Snapshot ids track writes made through the engine only: an outside write to main is caught at merge time, but main's cache doesn't see it.
 
 ## Docs
 
