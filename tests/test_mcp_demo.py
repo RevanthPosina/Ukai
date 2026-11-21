@@ -78,3 +78,35 @@ def test_demo_uses_all_tools(tmp_path):
     assert rep["tools_used"] == sorted(TOOL_NAMES) and rep["tools_missing"] == []
     assert rep["usd"] > 0
     assert "merge_pool" in render_markdown(rep, "cmd")
+
+
+def test_demo_cli_refuses_without_credentials_and_accepts_a_profile(monkeypatch, tmp_path, capsys):
+    from ukaidb.agents import mcp_demo
+
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(k, raising=False)
+    cfg = tmp_path / "anthropic"
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(cfg))
+    assert mcp_demo.main(["--lake", str(tmp_path / "nolake")]) == 1
+    assert "ant auth login" in capsys.readouterr().err
+    (cfg / "credentials").mkdir(parents=True)
+    (cfg / "credentials" / "default.json").write_text("{}")
+    called = {}
+
+    def fake_run_demo(lake, client, **kw):
+        called["lake"] = lake
+        return {"tools_used": [], "tools_missing": [], "usd": 0.0}
+
+    monkeypatch.setattr(mcp_demo, "run_demo", lambda *a, **k: _coro(fake_run_demo(*a, **k)))
+    import anthropic
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: object())
+    try:
+        mcp_demo.main(["--lake", str(tmp_path / "nolake"), "--out", str(tmp_path / "t.md")])
+    except Exception:
+        pass  # only the credential gate is under test
+    assert called  # the profile was accepted and the demo started
+
+
+async def _coro(v):
+    return v

@@ -525,7 +525,8 @@ def run_demo(lake: str | Path, *, offline: bool, max_usd: float, pace: float, ou
         return 1
     if not offline and not _credentials():
         out.line(
-            "No Anthropic credentials (set ANTHROPIC_API_KEY): running offline. "
+            "No Anthropic credentials (set ANTHROPIC_API_KEY or run `ant auth login`): "
+            "running offline. "
             "Act 1 will use SIMULATED scripted agents; pass --offline to silence this."
         )
         offline = True

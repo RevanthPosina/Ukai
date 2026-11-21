@@ -4,16 +4,16 @@
 
 Starts `ukai mcp --lake <lake>` as a stdio subprocess, connects the SDK client, hands the MCP
 tool list to Claude in a minimal tool loop (same SpendMeter and PRICES as ClaudeAgent) and
-gives it one scripted task that needs all nine tools. The transcript (tool calls and short
-results, model, tokens, dollars) goes to the --out file. Needs ANTHROPIC_API_KEY. The task
-merges a pool, so it changes the lake: re-run `ukai lake init --force` to reset it.
+gives it one scripted task that needs every MCP tool. The transcript (tool calls and short
+results, model, tokens, dollars) goes to the --out file. Needs ANTHROPIC_API_KEY or an
+`ant auth login` profile. The task merges a pool, so it changes the lake: re-run
+`ukai lake init --force` to reset it.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -177,8 +177,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default=MODEL)
     ap.add_argument("--cap-usd", type=float, default=CAP_USD)
     a = ap.parse_args(argv)
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("error: ANTHROPIC_API_KEY is not set; no model calls made", file=sys.stderr)
+    from ukaidb.bench.__main__ import _anthropic_credentials
+
+    if not _anthropic_credentials():
+        print(
+            "error: no Anthropic credentials (set ANTHROPIC_API_KEY or run `ant auth login`); "
+            "no model calls made",
+            file=sys.stderr,
+        )
         return 1
     import anthropic
 
