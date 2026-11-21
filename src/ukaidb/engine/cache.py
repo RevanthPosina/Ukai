@@ -54,6 +54,14 @@ class ResultCache:
             self._entries.move_to_end(key)
             return e
 
+    def peek(self, key: CacheKey) -> CacheEntry | None:
+        """Like get() but read-only: no LRU reordering and no dropping of an expired entry."""
+        with self._lock:
+            e = self._entries.get(key)
+            if e is None or self._clock() - e.inserted_at > self.ttl_s:
+                return None
+            return e
+
     def put(
         self,
         key: CacheKey,
@@ -104,6 +112,7 @@ class Flight:
     event: threading.Event = field(default_factory=threading.Event)
     result: Any = None
     error: BaseException | None = None
+    leader_id: str | None = None  # query id of the leader (for explain)
 
 
 class SingleFlight:
@@ -113,14 +122,19 @@ class SingleFlight:
         self._lock = threading.Lock()
         self._flights: dict[Hashable, Flight] = {}
 
-    def join_or_lead(self, key: Hashable) -> tuple[bool, Flight]:
+    def join_or_lead(self, key: Hashable, leader_id: str | None = None) -> tuple[bool, Flight]:
         with self._lock:
             f = self._flights.get(key)
             if f is not None:
                 return False, f
-            f = Flight()
+            f = Flight(leader_id=leader_id)
             self._flights[key] = f
             return True, f
+
+    def peek(self, key: Hashable) -> Flight | None:
+        """The in-flight flight for `key`, without joining or registering anything."""
+        with self._lock:
+            return self._flights.get(key)
 
     def finish(
         self,

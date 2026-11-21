@@ -55,9 +55,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--task", default=None, metavar="T")
     p.add_argument("--json", action="store_true")
 
-    p = sub.add_parser("explain", parents=[common], help="estimate a query without running it")
+    p = sub.add_parser(
+        "explain", parents=[common], help="what run() would do with a query, without running it"
+    )
     p.add_argument("sql")
     p.add_argument("--agent", default="cli", metavar="ID")
+    p.add_argument("--json", action="store_true", help="accepted; the output is always JSON")
 
     p = sub.add_parser("log", parents=[common], help="show the query log")
     p.add_argument("--tail", type=int, default=20, metavar="N")
@@ -194,10 +197,10 @@ def _cmd_run(engine, args) -> int:
 def _cmd_explain(engine, args) -> int:
     session = engine.session(args.agent)
     try:
-        est = engine.estimate(session, args.sql)
+        out = engine.explain(session, args.sql)
     finally:
         engine.close_session(session)
-    print(_dump(est))
+    print(_dump(out))
     return 0
 
 

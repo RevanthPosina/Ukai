@@ -59,6 +59,7 @@ class FakeClaude:
             lambda: _use(n, "rebase_pool", pool_id=p1),
             lambda: _use(n, "merge_pool", pool_id=p1),
             lambda: _use(n, "explain_result", query_id=self.qid),
+            lambda: _use(n, "explain_query", sql=COUNT),
         ]
         usage = SimpleNamespace(input_tokens=1000, output_tokens=50)
         if n < len(steps):

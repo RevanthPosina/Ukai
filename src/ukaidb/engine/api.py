@@ -49,12 +49,12 @@ from ukaidb.engine.cache import CacheKey, ResultCache, SingleFlight, make_key
 from ukaidb.engine.errors import UkaiError
 from ukaidb.engine.estimator import estimate as plan_estimate
 from ukaidb.engine.events import EventLog
-from ukaidb.engine.fingerprint import fingerprint
+from ukaidb.engine.fingerprint import fingerprint, query_features
 from ukaidb.engine.log import QueryLog
 from ukaidb.engine.poolsql import parse_assignments, validate_where
 from ukaidb.engine.provenance import Provenance as ProvenanceGraph
 from ukaidb.engine.safety import check_safe
-from ukaidb.engine.scorecard import TableRowCounts, build_scorecard
+from ukaidb.engine.scorecard import TableRowCounts, build_scorecard, lint
 from ukaidb.engine.session import AgentQuota, Budget, Role, Session
 from ukaidb.engine.types import Fingerprint, Provenance, QueryResult
 
@@ -271,6 +271,93 @@ class AgentEngine:
             "would_admit": cached or self.budgets.would_admit(session, plan.est_rows),
         }
 
+    def explain(self, session: Session, sql: str, params: list | None = None) -> dict:
+        """Dry run of the run() pipeline: what run() would do with this statement now, with no
+        side effects (no log row, no counters, no LRU or index changes, no single-flight
+        registration, no quota debit, no repeated_query state). Safety, budget and quota
+        problems are reported, not raised; only an unknown pool raises.
+
+        Returns {safety, fp_exact, fp_shape, snapshot_ids, would_serve (cache_hit | derived |
+        inflight | execute), source_query_id, est_scan_rows, scan_nodes, admission, warnings}."""
+        self._check_pool(session)
+        out: dict[str, Any] = {
+            "safety": "ok",
+            "fp_exact": None,
+            "fp_shape": None,
+            "snapshot_ids": {},
+            "would_serve": None,
+            "source_query_id": None,
+            "est_scan_rows": None,
+            "scan_nodes": [],
+            "admission": None,
+            "warnings": [],
+        }
+        try:
+            check_safe(sql, session.pool_id)
+            fp = fingerprint(sql, params)
+        except UkaiError as e:
+            out["safety"] = e.code
+            return out
+        snaps, complete = self._snapshots(fp, session.pool_id)
+        out.update(fp_exact=fp.exact, fp_shape=fp.shape, snapshot_ids=snaps)
+        cacheable = fp.cacheable and complete and self.cache_enabled
+        key = make_key(fp.exact, snaps, session.pool_id)
+        plan = None
+        try:
+            plan = plan_estimate(self.backend, sql, session.pool_id, params)
+        except UkaiError as e:
+            out.update(would_serve="execute", admission=e.code)
+        if plan is not None:
+            out["est_scan_rows"] = plan.est_rows
+            out["scan_nodes"] = [
+                {"table": n.table, "est_rows": n.est_rows} for n in plan.scan_nodes
+            ]
+            counts = self._row_counts.counts(snaps, session.pool_id)
+            out["warnings"] = lint(query_features(sql), plan, counts, repeated=False)
+            serve, source = "execute", None
+            hit = self.cache.peek(key) if cacheable else None
+            if hit is not None:
+                serve, source = "cache_hit", hit.query_id
+            else:
+                derived = self._explain_derive(sql, params, fp, key, plan) if cacheable else None
+                if derived is not None:
+                    serve, source = "derived", derived
+                else:
+                    flight = self.flights.peek(key) if cacheable else None
+                    if flight is not None:
+                        serve, source = "inflight", flight.leader_id
+            out.update(would_serve=serve, source_query_id=source, admission="admit")
+            if serve == "execute":
+                try:
+                    self.budgets.admit(session, plan.est_rows)
+                except UkaiError as e:
+                    out.update(
+                        admission=e.code,
+                        admission_detail={"estimated": e.estimated, "budget": e.budget},
+                    )
+        return out
+
+    def _explain_derive(
+        self, sql: str, params: list | None, fp: Fingerprint, key: CacheKey, plan: Plan
+    ) -> str | None:
+        """Query id of the cached result run() would derive this query from, or None. Applies the
+        same index, rule and name checks as _try_derive but computes nothing and touches nothing."""
+        try:
+            qp = self._analyze(sql, params)
+            if qp is None or not fp.cacheable or not self.derive_enabled:
+                return None
+            best = self._derive_pick(qp, key, peek=True)
+            if best is None:
+                return None
+            entry, cp, mapping = best
+            names = list(plan.output_columns)
+            if len(names) != len(qp.select) or not dv.usable_names(names):
+                return None
+            dv.build_rewrite(qp, cp, mapping, names)
+            return entry.query_id
+        except Exception:
+            return None
+
     def kill(self, session: Session) -> None:
         """Interrupt the session's running statement; it fails with code 'killed'."""
         with self._mu:
@@ -362,7 +449,7 @@ class AgentEngine:
                         return derived
             flight = None
             if cacheable and self.cache_enabled:
-                leader, flight = self.flights.join_or_lead(key)
+                leader, flight = self.flights.join_or_lead(key, c.query_id)
                 if not leader:
                     flight.event.wait()
                     err = flight.error
@@ -535,6 +622,29 @@ class AgentEngine:
             return None
         return p if p.ok else None
 
+    def _derive_pick(self, qp: dv.Parsed, key: CacheKey, peek: bool) -> Any:
+        """Best cached source for deriving `qp`: (entry, parsed, mapping) with the smallest
+        result, or None. With peek=True the cache and the derivation index are left untouched."""
+        with self._dlock:
+            cands = list(self._dindex.get((qp.core_key, key[1], key[2]), {}).items())
+        best = None
+        for ckey, cp in cands:
+            mapping, _why = dv.check_derivable(qp, cp)
+            if mapping is None:
+                continue
+            # the entry must still exist (and be fresh)
+            entry = self.cache.peek(ckey) if peek else self.cache.get(ckey)
+            if entry is None:
+                if not peek:
+                    self._unindex(ckey)
+                continue
+            if best is None or (entry.table.num_rows, entry.nbytes) < (
+                best[0].table.num_rows,
+                best[0].nbytes,
+            ):
+                best = (entry, cp, mapping)
+        return best
+
     def _try_derive(
         self, c: _Call, fp: Fingerprint, snaps: dict[str, str], key: CacheKey
     ) -> QueryResult | None:
@@ -543,22 +653,7 @@ class AgentEngine:
             qp = self._analyze(c.sql, c.params)
             if qp is None or not fp.cacheable:
                 return None
-            with self._dlock:
-                cands = list(self._dindex.get((qp.core_key, key[1], key[2]), {}).items())
-            best = None  # (entry, parsed, mapping), smallest result first
-            for ckey, cp in cands:
-                mapping, _why = dv.check_derivable(qp, cp)
-                if mapping is None:
-                    continue
-                entry = self.cache.get(ckey)  # the entry must still exist (and be fresh)
-                if entry is None:
-                    self._unindex(ckey)
-                    continue
-                if best is None or (entry.table.num_rows, entry.nbytes) < (
-                    best[0].table.num_rows,
-                    best[0].nbytes,
-                ):
-                    best = (entry, cp, mapping)
+            best = self._derive_pick(qp, key, peek=False)
             if best is None:
                 return None
             entry, cp, mapping = best

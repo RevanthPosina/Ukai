@@ -32,6 +32,7 @@ from ukaidb.engine.session import Session
 TOOL_NAMES: tuple[str, ...] = (
     "run_query",
     "estimate_cost",
+    "explain_query",
     "get_schema",
     "create_pool",
     "pool_write",
@@ -171,6 +172,24 @@ class UkaiTools:
             self._owned(pool_id, "estimate_cost")
         s, _ = self._reader(pool_id)
         return _ok(**self.engine.estimate(s, sql))
+
+    @_guard
+    def explain_query(self, sql: str, pool_id: str | None = None) -> dict[str, Any]:
+        """Dry run of run_query: what the engine would do, with no side effects. The source
+        query id is revealed only for this agent's own queries."""
+        if pool_id is not None:
+            self._owned(pool_id, "explain_query")
+        s, _ = self._reader(pool_id)
+        out = self.engine.explain(s, sql)
+        src = out.get("source_query_id")
+        if src is not None:
+            try:
+                owner = self.engine.provenance().query_row(src).get("agent_id")
+            except KeyError:
+                owner = None
+            if owner != self.agent_id:
+                out["source_query_id"] = "another agent's result"
+        return _ok(**out)
 
     @_guard
     def get_schema(self) -> dict[str, Any]:
@@ -396,6 +415,18 @@ def build_server(engine: AgentEngine, agent_id: str = "mcp"):
     )
     def estimate_cost(sql: str, pool_id: str | None = None) -> dict[str, Any]:
         return tools.estimate_cost(sql, pool_id)
+
+    @server.tool(
+        name="explain_query",
+        description=(
+            "Dry run of run_query that changes nothing: how the engine would serve this SELECT "
+            "(would_serve: cache_hit, derived, inflight or execute), source_query_id (yours, or "
+            '"another agent\'s result"), est_scan_rows, scan_nodes, whether the budget would '
+            f"admit it (admission) and lint warnings. {pool_arg}"
+        ),
+    )
+    def explain_query(sql: str, pool_id: str | None = None) -> dict[str, Any]:
+        return tools.explain_query(sql, pool_id)
 
     @server.tool(
         name="get_schema",

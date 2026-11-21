@@ -24,6 +24,7 @@ N = 2_000
 EXPECTED_TOOLS = {
     "run_query",
     "estimate_cost",
+    "explain_query",
     "get_schema",
     "create_pool",
     "pool_write",
