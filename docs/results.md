@@ -404,3 +404,16 @@ Command: `uv run python -m ukaidb.bench stash-replay --runs data/runs/20261118-1
 - Large case: an ad-hoc script on the same bench lake (one run, not part of branchbench).
   - The script creates a pool, runs `pool_delete(w, "taxi", "fare_amount < 0")`, then calls `check_pool` 5 times and `merge_pool` once.
   - The bench lake had 136,544 such rows. check_pool took 237.0 ms (median of 5) and found no conflicts. The merge took 332.4 ms and removed 136,544 rows.
+
+## Phase 8 re-check: engine overhead after 8A-8C (2026-11-21, offline, $0)
+
+Command: `uv run python -m ukaidb.bench.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Same 228 statements as Phase 6. Phase 8 changed the run() path only by sharing the derivation-pick code with explain and recording the single-flight leader id.
+
+| phase | raw total ms | engine total ms | added median / p90 / max ms | relative |
+|---|---|---|---|---|
+| cold | 7,151 | 10,997 | 17.19 / 21.49 / 103.16 | +53.8% |
+| warm | 5,992 | 7,856 | 7.95 / 10.65 / 43.56 | +31.1% |
+
+Relative overhead is unchanged: warm was +30.8% in Phase 6, +31.1% now. The raw DuckDB side was also about 8% slower this run (5,992 vs 5,552 ms), so the +0.45 ms change in the median is within machine noise.
+
+MCP tool list size, measured by serialising name + description + input schema from `build_server(...).list_tools()`: 13 tools, 3,655 characters. The 3 new tools account for 992 of them (rebase_pool 349, check_pool 238, explain_query 405). That's roughly 250 more input tokens per request for MCP clients. The benchmark harness uses its own 3 tools and is unaffected.
