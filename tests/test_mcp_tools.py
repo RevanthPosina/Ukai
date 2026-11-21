@@ -148,3 +148,11 @@ def test_pool_events_are_attributed_to_the_agent(tools):
     kinds = {r["kind"]: r["agent_id"] for r in tools.engine.read_events()}
     assert kinds["create_pool"] == kinds["pool_delete"] == kinds["merge"] == "claude"
     assert kinds["load_table"] is None
+
+
+def test_explain_result_describes_the_invalidating_event(tools):
+    q = tools.run_query("SELECT count(*) AS n FROM trips")["query_id"]
+    tools.engine.append("trips", make_trips(3, seed=5, start_id=N + 1))
+    why = tools.explain_result(q)["why_invalidated"]
+    assert len(why) == 1 and why[0]["kind"] == "append" and why[0]["tables"] == ["trips"]
+    assert why[0]["event_id"] == tools.engine.read_events()[-1]["event_id"]

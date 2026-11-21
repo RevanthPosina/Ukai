@@ -419,3 +419,15 @@ Relative overhead is unchanged: warm was +30.8% in Phase 6, +31.1% now. The raw 
 MCP tool list size, measured by serialising name + description + input schema from `build_server(...).list_tools()`: 13 tools, 3,655 characters. The 3 new tools account for 992 of them (rebase_pool 349, check_pool 238, explain_query 405). That's roughly 250 more input tokens per request for MCP clients. The benchmark harness uses its own 3 tools and is unaffected.
 
 After folding `estimate_cost` into `explain_query` (2026-11-21), the same measurement gives 12 tools and 3,412 characters, down 243 from 3,655. `explain_query`'s description grew slightly, because it now also says it is the estimate tool.
+
+## Phase 8 live MCP session on the 12-tool server (2026-11-21, REAL model calls)
+
+Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (claude-haiku-5-5, cap $0.10; data/lake rebuilt with `uv run ukai lake init --root data/lake --from data/real.duckdb --force` before each run). Credentials came from an `ant auth login` profile. Before these runs, the demo accepted only ANTHROPIC_API_KEY; it now uses the bench's credential check (commit 8f04e6f).
+
+- **Run 1** ([transcript](mcp_session_12tools_bare_ids.md)): 12 turns, 133,453 input / 1,519 output tokens, $0.0141. All 12 tools used, in task order.
+  - `explain_query` estimated 1,910,955 rows; the query scanned 115,895.
+  - The count was 115,895 before and 0 after, matching earlier sessions. `check_pool` reported mergeable with no conflicts; rebase and merge succeeded.
+  - Gap found: `explain_result`'s `why_invalidated` returned bare event ids. The agent said the result was stale but only inferred that the event was the merge.
+- **Fix:** `why_invalidated` entries now include the event's kind, tables and ts, like the lineage `events`. Tested in `tests/test_mcp_tools.py`.
+- **Run 2** ([transcript](mcp_session.md)): 15 turns, $0.0168. All 12 tools used, same counts. The agent stated that the merge of cleanup into taxi invalidated its step-3 result, and listed the original load_table event as the lineage.
+- These two runs cost $0.031, bringing project LLM spend to about $3.21.

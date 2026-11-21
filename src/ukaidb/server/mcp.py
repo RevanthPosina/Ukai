@@ -354,20 +354,25 @@ class UkaiTools:
             "snapshots": lin["snapshots"],
             "events": lin["events"],
         }
-        events = []
-        for e in lin["events"]:
+
+        def describe(e: str) -> dict[str, Any]:
             rows = g.event_rows(e)
+            first = rows[0] if rows else {}
             tables = sorted({r["table"] for r in rows if r.get("table")})
-            if rows:
-                events.append(
-                    {"event_id": e, "kind": rows[0].get("kind"), "tables": tables}
-                    | {"ts": rows[0].get("ts")}
-                )
+            return {
+                "event_id": e,
+                "kind": first.get("kind"),
+                "tables": tables,
+                "ts": first.get("ts"),
+            }
+
         return _ok(
             query_id=query_id,
             lineage=lineage,
-            why_invalidated=g.why_invalidated(query_id),
-            events=events,
+            # each invalidating write is described like the lineage events, so the agent can say
+            # what made the result stale (a live run showed bare ids left it guessing)
+            why_invalidated=[describe(e) for e in g.why_invalidated(query_id)],
+            events=[describe(e) for e in lin["events"] if g.event_rows(e)],
         )
 
 
@@ -515,7 +520,8 @@ def build_server(engine: AgentEngine, agent_id: str = "mcp"):
         description=(
             "Explain one of your own query results: its lineage (which executed query produced "
             "it, the table snapshots it read, the write events behind them) and why_invalidated "
-            "(write events that have since made it stale; empty if still current). Only query "
+            "(the write events, with kind and tables, that have since made it stale; empty if "
+            "still current). Only query "
             "ids from your own run_query results are accepted."
         ),
     )

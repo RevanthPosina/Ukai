@@ -28,7 +28,7 @@ All numbers come from [docs/results.md](docs/results.md), which lists the exact 
 - **Engine overhead** vs plain DuckDB: +7.5 ms per query warm (median), +16 ms cold.
 - **Branching** on 9.55M rows: create a pool in 57 ms with 0 bytes of data written. Reads take 28 ms on main, 48 ms in a pool and 304 ms eight pools deep; read time is flat with 100 live pools.
 - **Provenance:** after a live agent merged a cleanup, `explain_result` reported its earlier count as stale, named the merge event, and traced it back to the original load ([transcript](docs/mcp_session.md)).
-- **MCP:** in a live session, Claude Haiku used all 9 tools to clean data in a pool and merge it ([transcript](docs/mcp_session_9tools.md)). In the first attempt it discarded the wrong pool, and main stayed untouched ([transcript](docs/mcp_session_attempt1.md)).
+- **MCP:** in a live session on the 12-tool server, Claude Haiku checked the query cost with `explain_query`, cleaned 115,895 negative-fare trips in a pool, ran `check_pool` (no conflicts), rebased, merged and confirmed the result, for $0.017 ([transcript](docs/mcp_session.md)). An earlier 9-tool session is [here](docs/mcp_session_9tools.md). In the first attempt it discarded the wrong pool, and main stayed untouched ([transcript](docs/mcp_session_attempt1.md)).
 
 ### What did not work (also measured)
 
