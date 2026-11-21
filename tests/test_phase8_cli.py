@@ -34,6 +34,21 @@ def test_cli_explain_json_and_no_log_row(tmp_path):
     assert out["would_serve"] == "cache_hit" and out["source_query_id"]
 
 
+def test_cli_stats(tmp_path):
+    common = _init(tmp_path)
+    ukai("run", "SELECT count(*) AS n FROM trips WHERE fare > 1", *common, cwd=tmp_path)
+    ukai("run", "SELECT count(*) AS n FROM trips WHERE fare > 2", *common, cwd=tmp_path)
+    ukai("run", "SELECT 1 AS x", *common, cwd=tmp_path)
+    rows = json.loads(ukai("stats", "--json", *common, cwd=tmp_path).stdout)
+    assert rows[0]["calls"] == 2 and "fare >" in rows[0]["example_sql"]
+    top1 = json.loads(ukai("stats", "--json", "--top", "1", *common, cwd=tmp_path).stdout)
+    assert len(top1) == 1
+    by_agent = json.loads(ukai("stats", "--by", "agent", "--json", *common, cwd=tmp_path).stdout)
+    assert [r["key"] for r in by_agent] == ["cli"] and by_agent[0]["calls"] == 3
+    text = ukai("stats", *common, cwd=tmp_path)
+    assert text.returncode == 0 and "calls" in text.stdout and "example_sql" in text.stdout
+
+
 @pytest.mark.ducklake
 def test_mcp_explain_query_hides_other_agents_ids(tmp_path):
     e = AgentEngine(DuckLakeBackend(tmp_path / "lake"), state_dir=tmp_path / "state")

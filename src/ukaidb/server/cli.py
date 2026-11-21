@@ -75,6 +75,9 @@ def build_parser() -> argparse.ArgumentParser:
     psub.add_parser("list", parents=[common])
 
     prov = _prov_common()
+    p = sub.add_parser("stats", parents=[prov], help="per-shape summary of the query log")
+    p.add_argument("--by", choices=["shape", "agent", "task"], default="shape")
+    p.add_argument("--top", type=int, default=20, metavar="N", help="rows to show (default: 20)")
     p = sub.add_parser("lineage", parents=[prov], help="where a query's answer came from")
     p.add_argument("query_id")
     p = sub.add_parser("impact", parents=[prov], help="what a write event made stale")
@@ -323,6 +326,47 @@ def _cmd_prov(args) -> int:
 LAKE_TABLES = ("taxi", "hits")
 
 
+def _cmd_stats(args) -> int:
+    """Per-shape / agent / task summary, from the query log in the state dir only."""
+    from ukaidb.engine.events import read_jsonl
+    from ukaidb.engine.stats import query_stats
+
+    rows = query_stats(read_jsonl(_state_dir(args) / "query_log.jsonl"), args.by)
+    rows = rows[: max(args.top, 0)]
+    if args.json:
+        print(_dump(rows))
+        return 0
+    cols = [
+        "key",
+        "calls",
+        "executed",
+        "cache_hit",
+        "derived",
+        "deduped",
+        "replay",
+        "rejected",
+        "killed",
+        "error",
+        "agents",
+        "rows_scanned",
+        "rows_saved",
+        "p50_ms",
+        "p95_ms",
+        "example_sql",
+    ]
+    shown = []
+    for r in rows:
+        r = dict(r)
+        r["key"] = str(r["key"])[:12]
+        for k in ("p50_ms", "p95_ms"):
+            r[k] = None if r[k] is None else f"{r[k]:.1f}"
+        sql = " ".join(str(r["example_sql"] or "").split())
+        r["example_sql"] = sql if len(sql) <= 50 else sql[:47] + "..."
+        shown.append(r)
+    print(_text_table(cols, shown))
+    return 0
+
+
 def _cmd_mcp(args) -> int:
     from ukaidb.backend.ducklake import DuckLakeBackend
     from ukaidb.engine.api import AgentEngine
@@ -398,6 +442,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd in ("lineage", "impact", "why", "events", "graph"):
             return _cmd_prov(args)
+        if args.cmd == "stats":
+            return _cmd_stats(args)
         if args.cmd in ("mcp", "lake", "demo"):
             return {"mcp": _cmd_mcp, "lake": _cmd_lake, "demo": _cmd_demo}[args.cmd](args)
         engine = _make_engine(args)

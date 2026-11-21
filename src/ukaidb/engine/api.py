@@ -56,6 +56,7 @@ from ukaidb.engine.provenance import Provenance as ProvenanceGraph
 from ukaidb.engine.safety import check_safe
 from ukaidb.engine.scorecard import TableRowCounts, build_scorecard, lint
 from ukaidb.engine.session import AgentQuota, Budget, Role, Session
+from ukaidb.engine.stats import query_stats as compute_query_stats
 from ukaidb.engine.types import Fingerprint, Provenance, QueryResult
 
 _OUTCOME_BY_CODE = {
@@ -621,6 +622,11 @@ class AgentEngine:
         except Exception:
             return None
         return p if p.ok else None
+
+    def query_stats(self, by: str = "shape", since: float | None = None) -> list[dict]:
+        """Per-shape (or per agent / task) summary computed from the query log only, sorted by
+        calls descending. Not the in-memory counters: see stats() for those."""
+        return compute_query_stats(self.log.read(), by, since)
 
     def _derive_pick(self, qp: dv.Parsed, key: CacheKey, peek: bool) -> Any:
         """Best cached source for deriving `qp`: (entry, parsed, mapping) with the smallest
