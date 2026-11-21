@@ -981,22 +981,57 @@ class AgentEngine:
         except NotImplementedError as e:
             raise UkaiError("forbidden_statement", str(e)) from e
 
-    def merge_pool(self, pool_id: str, *, agent_id: str | None = None) -> dict:
+    _POLICIES = ("abort", "skip_delete_missing")
+
+    @classmethod
+    def _skip(cls, on_conflict: str) -> bool:
+        if on_conflict not in cls._POLICIES:
+            raise ValueError(f"on_conflict must be one of {cls._POLICIES}, got {on_conflict!r}")
+        return on_conflict == "skip_delete_missing"
+
+    @staticmethod
+    def _conflict_error(e: MergeConflict, skip: bool, rebase: bool) -> UkaiError:
+        counts = e.report.get("conflicts", {})
+        parts = []
+        if e.report.get("moved_tables") and not rebase:
+            parts.append(
+                "Call rebase_pool to re-pin to current main (keeping your changes), "
+                "then merge again."
+            )
+        if counts:
+            if set(counts) == {"delete_missing"} and not skip:
+                parts.append(
+                    "The rows you deleted are already gone from main; pass "
+                    "on_conflict='skip_delete_missing' to drop those deletes."
+                )
+            else:
+                parts.append(
+                    "Rows you changed were changed or deleted in main; discard the pool "
+                    "or redo the conflicting change on current main."
+                )
+        return UkaiError(
+            "merge_conflict",
+            str(e),
+            hint=" ".join(parts) or "Discard the pool or redo the change.",
+            details=e.report,
+        )
+
+    def merge_pool(
+        self, pool_id: str, *, agent_id: str | None = None, on_conflict: str = "abort"
+    ) -> dict:
         """Apply the pool's changes to main in one transaction and close the pool. Raises
-        merge_conflict (nothing applied) if a written table changed in main since pinning."""
+        merge_conflict (nothing applied, no event) if a written table changed in main since
+        pinning or a row-level conflict is found; on_conflict="skip_delete_missing" drops
+        deletes of rows main already deleted (counted in the event details)."""
+        skip = self._skip(on_conflict)
         with self._wlock:
             before = self._main_tokens()
             try:
-                tables = self.backend.pool_merge(pool_id)
+                tables = self.backend.pool_merge(pool_id, skip)
             except KeyError as e:
                 raise UkaiError("unknown_pool", f"pool {pool_id} does not exist") from e
             except MergeConflict as e:
-                raise UkaiError(
-                    "merge_conflict",
-                    str(e),
-                    hint="Call rebase_pool to re-pin to current main (keeping your changes), "
-                    "then merge again.",
-                ) from e
+                raise self._conflict_error(e, skip, rebase=False) from e
             except BackendSQLError as e:
                 raise UkaiError("sql_error", str(e)) from e
             except NotImplementedError as e:
@@ -1016,24 +1051,27 @@ class AgentEngine:
                 for t, c in sorted(tables.items())
             ]
             self._emit("merge", rows or [{"pool_id": pool_id}], agent_id)
-        return {"tables": tables}  # main snapshot ids moved, so main cache entries are stale
+        # main snapshot ids moved, so main cache entries are stale
+        return {
+            "tables": {t: {k: v for k, v in c.items() if k != "skipped"} for t, c in tables.items()}
+        }
 
-    def rebase_pool(self, pool_id: str, *, agent_id: str | None = None) -> None:
+    def rebase_pool(
+        self, pool_id: str, *, agent_id: str | None = None, on_conflict: str = "abort"
+    ) -> None:
         """Re-pin the pool to current main, keeping its delta and tombstones. Raises
-        merge_conflict if a row the pool deleted no longer exists in main."""
+        merge_conflict (nothing changed, no event) on a row-level conflict: a row the pool
+        deleted or updated was changed or deleted in main."""
+        skip = self._skip(on_conflict)
         with self._wlock:
             names = sorted(self.backend.tables())
             before = {t: self._tok(t, pool_id) for t in names}
             try:
-                self.backend.pool_rebase(pool_id)
+                skipped = self.backend.pool_rebase(pool_id, skip)
             except KeyError as e:
                 raise UkaiError("unknown_pool", f"pool {pool_id} does not exist") from e
             except MergeConflict as e:
-                raise UkaiError(
-                    "merge_conflict",
-                    str(e),
-                    hint="Discard the pool or redo the conflicting delete.",
-                ) from e
+                raise self._conflict_error(e, skip, rebase=True) from e
             except BackendSQLError as e:
                 raise UkaiError("sql_error", str(e)) from e
             except NotImplementedError as e:
@@ -1045,16 +1083,33 @@ class AgentEngine:
             for t in names:
                 after = self._tok(t, pool_id)
                 if after != before[t]:
-                    rows.append(
-                        {
-                            "pool_id": pool_id,
-                            "table": t,
-                            "before_token": before[t],
-                            "after_token": after,
-                            "pinned_tokens": pinned,
-                        }
-                    )
+                    row: dict[str, Any] = {
+                        "pool_id": pool_id,
+                        "table": t,
+                        "before_token": before[t],
+                        "after_token": after,
+                        "pinned_tokens": pinned,
+                    }
+                    if t in skipped:
+                        row["details"] = dict(skipped[t])
+                    rows.append(row)
             self._emit("rebase", rows or [{"pool_id": pool_id, "pinned_tokens": pinned}], agent_id)
+
+    def check_pool(self, pool_id: str, on_conflict: str = "abort") -> dict:
+        """Dry run of merge and rebase: {"mergeable", "rebase_ok", moved_tables, conflicts, rows}.
+        Changes nothing and writes no event. rebase_ok: no row conflicts left under the policy;
+        mergeable: rebase_ok and no written table moved in main."""
+        skip = self._skip(on_conflict)
+        try:
+            rep = self.backend.pool_check(pool_id, skip)
+        except KeyError as e:
+            raise UkaiError("unknown_pool", f"pool {pool_id} does not exist") from e
+        except BackendSQLError as e:
+            raise UkaiError("sql_error", str(e)) from e
+        except NotImplementedError as e:
+            raise UkaiError("forbidden_statement", str(e)) from e
+        ok = not rep["conflicts"]
+        return {"mergeable": ok and not rep["moved_tables"], "rebase_ok": ok, **rep}
 
     def compare(self, session: Session, sql: str, pools: list[str | None]) -> pa.Table:
         """Run `sql` against each pool (None = main) through run() and union the results with

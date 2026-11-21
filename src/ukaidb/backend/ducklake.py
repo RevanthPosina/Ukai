@@ -16,7 +16,9 @@ Pools (every pool, nested or not, has the same shape per table):
     A nested pool's sources are its parent's sources plus the parent's delta table at the
     DuckLake version current at child creation. Row identity inside a pool = (layer, rowid):
     DuckLake rowids are stable across versions, so tombstones can point at pinned rows.
-  * tombstones: a table `__tomb_<t>(layer, rid)` in the pool schema, created on the first delete.
+  * tombstones: a table `__tomb_<t>(layer, rid, op)` in the pool schema, created on the first
+    delete; op is 'delete' or 'update' (a table without the column, from an older lake, is
+    migrated on its next write and reads as 'delete').
     A nested pool also references its ancestors' tombstone tables `AT (VERSION => v)`.
   * delta: a table `__delta_<t>` in the pool schema, created on the first append/update.
     Deleting a delta row just deletes it from the delta.
@@ -28,9 +30,11 @@ Pools (every pool, nested or not, has the same shape per table):
   Empty tombstone/delta tables are created lazily, so create_pool adds no Parquet files (small
   registry rows are inlined into the catalog: DATA_INLINING_ROW_LIMIT).
 
-Not supported: merge_pool / rebase_pool of nested pools (NotImplementedError). A row-level
-conflict is detected only for tombstones whose rowid vanished from main; if main updated a row
-in place (same rowid), the pool's tombstone still wins at merge.
+Not supported: merge_pool / rebase_pool of nested pools (NotImplementedError). Row-level
+conflicts: merge, rebase and check_pool compare every layer-0 tombstoned row at the pool's
+pinned version (time travel) with current main by rowid, using hash of all user columns:
+update_differs, update_deleted, delete_missing, table_replaced (docs/DECISIONS.md, 8A). DuckLake
+keeps the rowid on an in-place UPDATE, so a row changed in main is detected by content.
 
 External access: after setup, lock_down() sets allowed_directories to the lake's files/ folder
 and then enable_external_access=false (DuckLake needs to read and write its own Parquet files;
@@ -72,6 +76,7 @@ _REG_SNAP = f"{_CAT}.{_META}.snapshots"
 _REG_POOLS = f"{_CAT}.{_META}.pools"
 _REG_PT = f"{_CAT}.{_META}.pool_tables"
 _INLINE_ROWS = 1000
+_MAX_REPORT_ROWS = 20
 
 
 def _lit(s: str) -> str:
@@ -522,9 +527,14 @@ class DuckLakeBackend:
         """Create the pool's tombstone/delta tables for t if missing; returns the new spec."""
         if tomb and not pt.own_tomb:
             self._con.execute(
-                f"CREATE TABLE {_pool_rel(pool_id, '__tomb_', t)}(layer INTEGER, rid BIGINT)"
+                f"CREATE TABLE {_pool_rel(pool_id, '__tomb_', t)}"
+                "(layer INTEGER, rid BIGINT, op VARCHAR)"
             )
             pt = replace(pt, own_tomb=True)
+        elif tomb and not self._tomb_has_op(pool_id, t):
+            self._con.execute(
+                f"ALTER TABLE {_pool_rel(pool_id, '__tomb_', t)} ADD COLUMN op VARCHAR"
+            )
         if delta and not pt.own_delta:
             _, rel, ver = pt.sources[0]
             self._con.execute(
@@ -533,6 +543,12 @@ class DuckLakeBackend:
             )
             pt = replace(pt, own_delta=True)
         return pt
+
+    def _tomb_has_op(self, pool_id: str, t: str) -> bool:
+        rows = self._con.execute(
+            f"DESCRIBE SELECT * FROM {_pool_rel(pool_id, '__tomb_', t)}"
+        ).fetchall()
+        return any(r[0] == "op" for r in rows)
 
     def _need(self, tx: _Tx, pool_id: str, table: str) -> tuple[str, _Pool, _PT]:
         _check_pool(pool_id)
@@ -563,9 +579,11 @@ class DuckLakeBackend:
             tx.pools[pool_id] = _Pool(parent, {})
             for t in sorted(self._tok):
                 if pstate is None:
-                    token, version, gen = self._tok[t]
+                    # pin at the lake's current version, not the version of the last engine
+                    # write, so a root pool also sees writes from outside the engine
+                    token, _, gen = self._tok[t]
                     pt = _PT(
-                        ((0, _main_rel(t), version),), (), False, False, 1, f"{t}@{token}", gen, ""
+                        ((0, _main_rel(t), v_now),), (), False, False, 1, f"{t}@{token}", gen, ""
                     )
                 else:
                     ppt = pstate.tables.get(t)
@@ -629,7 +647,7 @@ class DuckLakeBackend:
         for layer, rel, ver in pt.sources:
             frm = self._live(pool_id, t, pt, layer, rel, ver)
             n += self._count(
-                f"INSERT INTO {tomb} SELECT {layer}, s.rowid FROM {frm} WHERE ({where})"
+                f"INSERT INTO {tomb} SELECT {layer}, s.rowid, 'delete' FROM {frm} WHERE ({where})"
             )
         return n
 
@@ -665,7 +683,8 @@ class DuckLakeBackend:
                         f"INSERT INTO {delta} BY NAME SELECT {select} FROM {frm} WHERE ({where})"
                     )
                     n += self._count(
-                        f"INSERT INTO {tomb} SELECT {layer}, s.rowid FROM {frm} WHERE ({where})"
+                        f"INSERT INTO {tomb} SELECT {layer}, s.rowid, 'update' FROM {frm} "
+                        f"WHERE ({where})"
                     )
                 self._save_pt(tx, pool_id, t, pt, new, new_row=False)
                 return n
@@ -706,44 +725,156 @@ class DuckLakeBackend:
                 raise BackendSQLError(str(e)) from e
             return {"added": added, "removed": removed}
 
-    def pool_merge(self, pool_id: str) -> dict[str, dict[str, int]]:
+    # ---- pools: conflict detection (8A) ----
+
+    def _work(self, pool_id: str, st: _Pool) -> dict[str, tuple[int, int]]:
+        """Tables the pool wrote: table -> (tombstones, delta rows)."""
+        work: dict[str, tuple[int, int]] = {}
+        for t, pt in st.tables.items():
+            nt = (
+                self._count(f"SELECT count(*) FROM {_pool_rel(pool_id, '__tomb_', t)}")
+                if pt.own_tomb
+                else 0
+            )
+            nd = (
+                self._count(f"SELECT count(*) FROM {_pool_rel(pool_id, '__delta_', t)}")
+                if pt.own_delta
+                else 0
+            )
+            if nt or nd:
+                work[t] = (nt, nd)
+        return work
+
+    def _moved(self, st: _Pool, work: dict[str, tuple[int, int]]) -> list[str]:
+        """Written tables whose main snapshot token moved since the pool pinned them."""
+        moved = []
+        for t in sorted(work):
+            cur = self._tok.get(t)
+            if cur is None or f"{t}@{cur[0]}" != st.tables[t].base_ref:
+                moved.append(t)
+        return moved
+
+    def _row_check(
+        self, pool_id: str, st: _Pool, skip_delete_missing: bool
+    ) -> tuple[dict[str, Any], dict[str, dict[str, int]]]:
+        """Classify every layer-0 tombstone: the row at the pool's pinned version vs current
+        main, by rowid and hash of all user columns. Returns (report, skipped per table).
+        Under skip_delete_missing, if delete_missing is the only conflict type it is dropped from
+        the report and counted in `skipped`; otherwise the report lists every type."""
+        counts: dict[str, int] = {}
+        rows: list[dict[str, Any]] = []
+        skipped: dict[str, dict[str, int]] = {}
+
+        def add(t: str, rid: int, typ: str, op: str) -> None:
+            if typ == "delete_missing":
+                d = skipped.setdefault(t, {})
+                d["delete_missing"] = d.get("delete_missing", 0) + 1
+            counts[typ] = counts.get(typ, 0) + 1
+            if len(rows) < _MAX_REPORT_ROWS:
+                rows.append({"table": t, "rid": int(rid), "type": typ, "pool_op": op})
+
+        for t in sorted(st.tables):
+            pt = st.tables[t]
+            if not pt.own_tomb:
+                continue
+            tomb = _pool_rel(pool_id, "__tomb_", t)
+            op = "k.op" if self._tomb_has_op(pool_id, t) else "'delete'"
+            cur = self._tok.get(t)
+            if cur is None or cur[2] != pt.base_gen:
+                found = self._con.execute(
+                    f"SELECT k.rid, coalesce({op}, 'delete') FROM {tomb} k "
+                    "WHERE k.layer = 0 ORDER BY k.rid"
+                ).fetchall()
+                for rid, o in found:
+                    add(t, rid, "table_replaced", o)
+                continue
+            _, rel, ver = pt.sources[0]
+            cols = ", ".join(_q(c) for c in self._columns(pt))
+            only = f"WHERE rowid IN (SELECT rid FROM {tomb} WHERE layer = 0)"
+            found = self._con.execute(
+                f"SELECT k.rid, coalesce({op}, 'delete'), "
+                "CASE WHEN m.rid IS NULL THEN 'gone' WHEN m.h <> b.h THEN 'differs' "
+                "ELSE 'same' END "
+                f"FROM {tomb} k "
+                f"JOIN (SELECT rowid AS rid, hash({cols}) AS h FROM {_at(rel, ver)} {only}) b "
+                "ON b.rid = k.rid "
+                f"LEFT JOIN (SELECT rowid AS rid, hash({cols}) AS h FROM {_main_rel(t)} {only}) m "
+                "ON m.rid = k.rid WHERE k.layer = 0 ORDER BY k.rid"
+            ).fetchall()
+            for rid, o, state in found:
+                if state == "differs":
+                    add(t, rid, "update_differs", o)
+                elif state == "gone":
+                    add(t, rid, "update_deleted" if o == "update" else "delete_missing", o)
+        if not skip_delete_missing:
+            skipped = {}
+        elif set(counts) <= {"delete_missing"}:
+            counts, rows = {}, []  # only delete_missing was dropped; nothing blocks
+        else:  # another type blocks, so everything aborts: report all types, skip nothing
+            skipped = {}
+        report = {"moved_tables": [], "conflicts": counts, "rows": rows}
+        return report, skipped
+
+    @staticmethod
+    def _conflict_msg(pool_id: str, report: dict[str, Any]) -> str:
+        bits = []
+        if report["moved_tables"]:
+            bits.append(f"table(s) {', '.join(report['moved_tables'])} changed in main")
+        if report["conflicts"]:
+            bits.append(
+                "row conflicts "
+                + ", ".join(f"{k}={v}" for k, v in sorted(report["conflicts"].items()))
+            )
+        return f"pool {pool_id} conflicts with main: " + "; ".join(bits)
+
+    def _root_state(self, tx: _Tx, pool_id: str, what: str) -> _Pool:
+        st = tx.pool(pool_id)
+        if st.parent is not None:
+            raise NotImplementedError(f"{what} a nested pool is not supported")
+        return st
+
+    def pool_check(self, pool_id: str, skip_delete_missing: bool = False) -> dict[str, Any]:
+        """Dry run of merge: the conflict report, changing nothing."""
+        _check_pool(pool_id)
+        with self._admin:
+            st = self._pools.get(pool_id)
+            if st is None:
+                raise KeyError(f"pool {pool_id}")
+            if st.parent is not None:
+                raise NotImplementedError("checking a nested pool is not supported")
+            try:
+                report, _ = self._row_check(pool_id, st, skip_delete_missing)
+                report["moved_tables"] = self._moved(st, self._work(pool_id, st))
+            except duckdb.Error as e:
+                raise BackendSQLError(str(e)) from e
+            return report
+
+    def pool_merge(
+        self, pool_id: str, skip_delete_missing: bool = False
+    ) -> dict[str, dict[str, Any]]:
         _check_pool(pool_id)
         try:
             with self._txn() as tx:
-                st = tx.pool(pool_id)
-                if st.parent is not None:
-                    raise NotImplementedError("merging a nested pool is not supported")
-                work: dict[str, tuple[int, int]] = {}  # table -> (tombstones, delta rows)
-                for t, pt in st.tables.items():
-                    nt = (
-                        self._count(f"SELECT count(*) FROM {_pool_rel(pool_id, '__tomb_', t)}")
-                        if pt.own_tomb
-                        else 0
-                    )
-                    nd = (
-                        self._count(f"SELECT count(*) FROM {_pool_rel(pool_id, '__delta_', t)}")
-                        if pt.own_delta
-                        else 0
-                    )
-                    if nt or nd:
-                        work[t] = (nt, nd)
-                for t in work:
-                    cur = self._tok.get(t)
-                    if cur is None or f"{t}@{cur[0]}" != st.tables[t].base_ref:
-                        raise MergeConflict(
-                            f"table {t} changed in main since pool {pool_id} was created"
-                        )
-                out: dict[str, dict[str, int]] = {}
+                st = self._root_state(tx, pool_id, "merging")
+                work = self._work(pool_id, st)
+                report, skipped = self._row_check(pool_id, st, skip_delete_missing)
+                report["moved_tables"] = self._moved(st, work)
+                if report["moved_tables"] or report["conflicts"]:
+                    raise MergeConflict(self._conflict_msg(pool_id, report), report)
+                out: dict[str, dict[str, Any]] = {}
                 for t, (nt, nd) in work.items():
                     removed = added = 0
+                    nskip = skipped.get(t, {}).get("delete_missing", 0)
                     if nt:
                         tomb = _pool_rel(pool_id, "__tomb_", t)
                         removed = self._count(
                             f"DELETE FROM {_main_rel(t)} "
                             f"WHERE rowid IN (SELECT rid FROM {tomb} WHERE layer = 0)"
                         )
-                        if removed != nt:
-                            raise MergeConflict(f"table {t}: {nt - removed} deleted rows are gone")
+                        if removed != nt - nskip:
+                            raise MergeConflict(
+                                f"table {t}: {nt - nskip - removed} deleted rows are gone"
+                            )
                     if nd:
                         delta = _pool_rel(pool_id, "__delta_", t)
                         added = self._count(
@@ -751,6 +882,8 @@ class DuckLakeBackend:
                         )
                     self._bump(tx, t)
                     out[t] = {"added": added, "removed": removed}
+                    if nskip:
+                        out[t]["skipped"] = skipped[t]
                 self._con.execute(f"DROP SCHEMA {_CAT}.{_q(_pool_schema(pool_id))} CASCADE")
                 self._con.execute(f"DELETE FROM {_REG_PT} WHERE pool_id = ?", [pool_id])
                 self._con.execute(f"DELETE FROM {_REG_POOLS} WHERE pool_id = ?", [pool_id])
@@ -759,35 +892,36 @@ class DuckLakeBackend:
         except duckdb.Error as e:
             raise BackendSQLError(str(e)) from e
 
-    def pool_rebase(self, pool_id: str) -> None:
+    def pool_rebase(
+        self, pool_id: str, skip_delete_missing: bool = False
+    ) -> dict[str, dict[str, Any]]:
         """Re-pin a root pool to current main, keeping its tombstones and delta. Raises
-        MergeConflict if a tombstoned row no longer exists in main (or the table was replaced)."""
+        MergeConflict (nothing changed) on a row-level conflict; with skip_delete_missing the
+        tombstones of rows already deleted in main are dropped and counted in the result."""
         _check_pool(pool_id)
         try:
             with self._txn() as tx:
-                st = tx.pool(pool_id)
-                if st.parent is not None:
-                    raise NotImplementedError("rebasing a nested pool is not supported")
+                st = self._root_state(tx, pool_id, "rebasing")
+                report, skipped = self._row_check(pool_id, st, skip_delete_missing)
+                if report["conflicts"]:
+                    raise MergeConflict(self._conflict_msg(pool_id, report), report)
+                for t in skipped:  # only delete_missing rows are absent from main now
+                    self._con.execute(
+                        f"DELETE FROM {_pool_rel(pool_id, '__tomb_', t)} AS k WHERE k.layer = 0 "
+                        f"AND NOT EXISTS (SELECT 1 FROM {_main_rel(t)} m WHERE m.rowid = k.rid)"
+                    )
+                v_now = self._version()
                 for t in sorted(self._tok):
-                    token, version, gen = self._tok[t]
+                    token, _, gen = self._tok[t]
                     old = st.tables.get(t)
-                    if old is not None and old.own_tomb:
-                        tomb = _pool_rel(pool_id, "__tomb_", t)
-                        gone = self._count(
-                            f"SELECT count(*) FROM {tomb} k WHERE k.layer = 0 AND NOT EXISTS "
-                            f"(SELECT 1 FROM {_main_rel(t)} m WHERE m.rowid = k.rid)"
-                        )
-                        if gone or gen != old.base_gen:
-                            raise MergeConflict(
-                                f"table {t}: rows deleted in pool {pool_id} changed in main"
-                            )
-                    base = (0, _main_rel(t), version)
+                    base = (0, _main_rel(t), v_now)
                     if old is None:
                         pt = _PT((base,), (), False, False, 1, f"{t}@{token}", gen, "")
                         self._save_pt(tx, pool_id, t, pt, pt, new_row=True)
                     else:
                         new = replace(old, sources=(base,), base_ref=f"{t}@{token}", base_gen=gen)
                         self._save_pt(tx, pool_id, t, old, new, new_row=False)
+                return {t: {"skipped": v} for t, v in skipped.items()}
         except duckdb.Error as e:
             raise BackendSQLError(str(e)) from e
 

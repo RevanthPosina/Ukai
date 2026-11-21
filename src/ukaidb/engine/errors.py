@@ -15,7 +15,7 @@ CODES: dict[str, bool] = {
     "forbidden_statement": False,  # non-SELECT, file access, multi-statement, pool snooping
     "idempotency_conflict": False,  # same key reused with different sql/params
     "unknown_pool": False,
-    "merge_conflict": True,  # main moved since the pool pinned it; rebase_pool, then retry
+    "merge_conflict": True,  # main moved or a row conflicts; details has the report
     "sql_error": True,  # parse/bind/runtime error from the backend
 }
 
@@ -28,6 +28,7 @@ class UkaiError(Exception):
     budget: int | None = None
     hint: str | None = None
     query_id: str | None = None
+    details: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.code not in CODES:

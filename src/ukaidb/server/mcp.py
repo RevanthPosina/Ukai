@@ -37,6 +37,8 @@ TOOL_NAMES: tuple[str, ...] = (
     "pool_write",
     "diff_pool",
     "merge_pool",
+    "rebase_pool",
+    "check_pool",
     "discard_pool",
     "compare",
     "explain_result",
@@ -272,13 +274,24 @@ class UkaiTools:
         return _ok(result=render_tool_result(payload))
 
     @_guard
-    def merge_pool(self, pool_id: str) -> dict[str, Any]:
+    def merge_pool(self, pool_id: str, on_conflict: str = "abort") -> dict[str, Any]:
         self._owned(pool_id, "merge_pool")
-        out = self.engine.merge_pool(pool_id, agent_id=self.agent_id)
+        out = self.engine.merge_pool(pool_id, agent_id=self.agent_id, on_conflict=on_conflict)
         self._drop_pool_sessions(pool_id)
         with self._mu:
             self.pools.discard(pool_id)
         return _ok(tables=out["tables"])
+
+    @_guard
+    def rebase_pool(self, pool_id: str, on_conflict: str = "abort") -> dict[str, Any]:
+        self._owned(pool_id, "rebase_pool")
+        self.engine.rebase_pool(pool_id, agent_id=self.agent_id, on_conflict=on_conflict)
+        return _ok(pool_id=pool_id)
+
+    @_guard
+    def check_pool(self, pool_id: str, on_conflict: str = "abort") -> dict[str, Any]:
+        self._owned(pool_id, "check_pool")
+        return _ok(**self.engine.check_pool(pool_id, on_conflict=on_conflict))
 
     @_guard
     def discard_pool(self, pool_id: str) -> dict[str, Any]:
@@ -434,11 +447,37 @@ def build_server(engine: AgentEngine, agent_id: str = "mcp"):
         name="merge_pool",
         description=(
             "Apply a pool you created to main in one transaction and close it. Fails with "
-            "merge_conflict if a written table changed in main since the pool was created."
+            "merge_conflict (error.details lists moved_tables, per-type conflicts and sample "
+            "rows) if a written table changed in main since the pool was created or a row you "
+            "deleted or updated was changed or deleted in main. on_conflict='skip_delete_missing' "
+            "drops deletes of rows main already deleted; the default 'abort' never does."
         ),
     )
-    def merge_pool(pool_id: str) -> dict[str, Any]:
-        return tools.merge_pool(pool_id)
+    def merge_pool(pool_id: str, on_conflict: str = "abort") -> dict[str, Any]:
+        return tools.merge_pool(pool_id, on_conflict)
+
+    @server.tool(
+        name="rebase_pool",
+        description=(
+            "Re-pin a pool you created to main's current state, keeping its changes, after "
+            "main moved. Fails with merge_conflict (details as for merge_pool) if a row you "
+            "deleted or updated was changed or deleted in main; on_conflict='skip_delete_missing' "
+            "drops deletes of rows main already deleted."
+        ),
+    )
+    def rebase_pool(pool_id: str, on_conflict: str = "abort") -> dict[str, Any]:
+        return tools.rebase_pool(pool_id, on_conflict)
+
+    @server.tool(
+        name="check_pool",
+        description=(
+            "Dry run of merge_pool and rebase_pool for a pool you created; changes nothing. "
+            "Returns mergeable, rebase_ok, moved_tables, conflicts (count per type) and up to "
+            "20 sample rows."
+        ),
+    )
+    def check_pool(pool_id: str, on_conflict: str = "abort") -> dict[str, Any]:
+        return tools.check_pool(pool_id, on_conflict)
 
     @server.tool(
         name="discard_pool",

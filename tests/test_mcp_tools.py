@@ -29,6 +29,8 @@ EXPECTED_TOOLS = {
     "pool_write",
     "diff_pool",
     "merge_pool",
+    "rebase_pool",
+    "check_pool",
     "discard_pool",
     "compare",
     "explain_result",

@@ -30,7 +30,10 @@ Contract rules (enforced by tests/test_backend_contract.py):
     raises NotImplementedError for them; DuckLakeBackend implements them. Backends receive
     already-validated predicate and SET text from the engine and never see agent SQL otherwise.
   * pool_merge is atomic (all tables or none) and raises MergeConflict, applying nothing, when a
-    written table's main version moved since the pool pinned it.
+    written table's main version moved since the pool pinned it, or when a row-level check of
+    the pool's tombstones finds a conflict (update_differs, update_deleted, delete_missing,
+    table_replaced). pool_rebase runs the same row check; pool_check is the side-effect-free
+    version (docs/DECISIONS.md "Phase 8 contracts", 8A).
 """
 
 from __future__ import annotations
@@ -71,7 +74,14 @@ class Interrupted(Exception):
 
 
 class MergeConflict(Exception):
-    """Raised by pool_merge()/pool_rebase() when main moved under the pool's changes."""
+    """Raised by pool_merge()/pool_rebase() when main moved under the pool's changes.
+
+    `report` = {"moved_tables": [...], "conflicts": {type: n}, "rows": [{"table", "rid", "type",
+    "pool_op"}]} (rows capped at 20); see docs/DECISIONS.md "Phase 8 contracts" (8A)."""
+
+    def __init__(self, message: str, report: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.report: dict[str, Any] = report or {"moved_tables": [], "conflicts": {}, "rows": []}
 
 
 class BackendSQLError(Exception):
@@ -109,9 +119,16 @@ class Backend(Protocol):
         self, pool_id: str, table: str, assignments: list[tuple[str, str]], where: str
     ) -> int: ...
     def pool_diff(self, pool_id: str, table: str) -> dict[str, pa.Table]: ...  # added, removed
+    # {table: {added, removed}}; under skip_delete_missing a table that dropped tombstones also
+    # has "skipped": {"delete_missing": n}
     def pool_merge(
-        self, pool_id: str
-    ) -> dict[str, dict[str, int]]: ...  # {table: {added, removed}}
-    def pool_rebase(self, pool_id: str) -> None: ...
+        self, pool_id: str, skip_delete_missing: bool = False
+    ) -> dict[str, dict[str, Any]]: ...
+    # {table: {"skipped": {...}}} for tables whose tombstones were dropped, else {}
+    def pool_rebase(
+        self, pool_id: str, skip_delete_missing: bool = False
+    ) -> dict[str, dict[str, Any]]: ...
+    # dry run: the MergeConflict report (moved_tables, conflicts, rows) after the policy
+    def pool_check(self, pool_id: str, skip_delete_missing: bool = False) -> dict[str, Any]: ...
 
     def close(self) -> None: ...

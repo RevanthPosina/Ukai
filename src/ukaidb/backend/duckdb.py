@@ -324,11 +324,18 @@ class DuckDBBackend:
     def pool_diff(self, pool_id: str, table: str) -> dict[str, pa.Table]:
         raise NotImplementedError("pool_diff needs DuckLakeBackend")
 
-    def pool_merge(self, pool_id: str) -> dict[str, dict[str, int]]:
+    def pool_merge(
+        self, pool_id: str, skip_delete_missing: bool = False
+    ) -> dict[str, dict[str, Any]]:
         raise NotImplementedError("pool_merge needs DuckLakeBackend")
 
-    def pool_rebase(self, pool_id: str) -> None:
+    def pool_rebase(
+        self, pool_id: str, skip_delete_missing: bool = False
+    ) -> dict[str, dict[str, Any]]:
         raise NotImplementedError("pool_rebase needs DuckLakeBackend")
+
+    def pool_check(self, pool_id: str, skip_delete_missing: bool = False) -> dict[str, Any]:
+        raise NotImplementedError("pool_check needs DuckLakeBackend")
 
     # ---- lifecycle ----
 
