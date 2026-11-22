@@ -196,3 +196,4 @@ One line each: decision, why, date.
     - `cross_task_reuse_pct`: of the rows served by reuse (cache_hit, derived, deduped), the % whose served_from row has a different task_id
     - `metric_adoption_pct`: % of attempts with at least one metric call
     - `metric_query_pct`: % of logged queries issued through `metric`. The toolbox records the query_ids of its metric calls, and the harness writes them to `<seed_dir>/metric_queries.json`. The query log schema is unchanged.
+- **Phase 9 verdict** (2026-11-21): condition M fails the pre-registered rule, with rows scanned +2.0% (open) and +5.6% (held-out) versus D, and held-out accuracy -5 points. It is recorded as a negative result in results.md. The metric tool and condition M stay in the code for reproduction. They are not on by default anywhere, and the MCP server doesn't expose them.

@@ -431,3 +431,34 @@ Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (claude-haik
 - **Fix:** `why_invalidated` entries now include the event's kind, tables and ts, like the lineage `events`. Tested in `tests/test_mcp_tools.py`.
 - **Run 2** ([transcript](mcp_session.md)): 15 turns, $0.0168. All 12 tools used, same counts. The agent stated that the merge of cleanup into taxi invalidated its step-3 result, and listed the original load_table event as the lineage.
 - These two runs cost $0.031, bringing project LLM spend to about $3.21.
+
+## Phase 9: metrics (semantic) layer, condition M vs D (2026-11-21): REAL agent, REAL data, 1 seed
+
+Commands (the estimator said $1.07 per split; it overestimates about 4-5×, so hard caps of $0.45 per split enforced the approved ~$0.90 instead):
+- `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition D,M --seeds 1 --attempts 10 --split open --workers 4 --db data/real.duckdb --out data/runs --max-usd 0.45` (run dir `data/runs/20261121-182344-224f`, LLM spend $0.2381)
+- the same with `--split heldout` (run dir `data/runs/20261121-182719-1b30`, LLM spend $0.2291)
+
+M = D + a `metric` tool compiled from `src/ukaidb/bench/metrics.json` + one prompt line. Each request compiles to one canonical SQL statement per (table, grain, filters) that computes every metric of the table. 1 seed, 100 attempts per condition per split, so no variance estimate. A scripted (SIMULATED) dry run beforehand only checked the plumbing.
+
+| | open: D | open: M | held-out: D | held-out: M |
+|---|---|---|---|---|
+| rows scanned / attempt | 2,289,962 | 2,335,120 (+2.0%) | 3,331,006 | 3,516,444 (+5.6%) |
+| attempt accuracy | 100% | 100% | 98% | 93% |
+| cache hit rate | 0.626 | 0.701 | 0.711 | 0.703 |
+| derived rate | 0.073 | 0.051 | 0.079 | 0.102 |
+| **cross-task reuse %** | 0 | 2.44 | 0 | 2.41 |
+| metric adoption (% of attempts) | 0 | 59 | 0 | 30 |
+| metric queries (% of queries) | 0 | 50.4 | 0 | 24.8 |
+| queries / attempt | 1.23 | 1.17 | 1.17 | 1.21 |
+| LLM input tokens / solved | 88,059 | 111,368 (+26%) | 85,589 | 105,295 (+23%) |
+| LLM cost (USD, condition) | 0.108 | 0.130 | 0.106 | 0.123 |
+
+- **Decision (rule fixed in docs/phase9_plan.md): M does not help.** Rows scanned did not fall on either split; it rose 2% and 6%, far from the 20% bar. Held-out accuracy fell 5 points, more than the 2-point bar.
+- **Cross-task reuse went from 0% to about 2.4%.** That's real but small. The tasks rarely share a grain and filters.
+- **Why scans didn't fall:** queries per attempt were already about 1.2, and D's cache and derivation already captured most within-task reuse. The canonical wide query must still execute once per grain, and it scans the whole filtered table, as the agents' own SQL did.
+- **The held-out accuracy drop is all on T12** (top 5 non-empty search phrases): M 3/10 vs D 8/10.
+  - All ten M attempts used `metric`, and every call returned the correct rows (one execution, nine cache hits).
+  - Six of the seven wrong answers garbled the Cyrillic phrases while copying them into submit_answer (for example `стрdelay` for `страции`). The seventh filtered wrongly and got 0 counts.
+  - D's two T12 failures were the same copy errors. So this is mostly model transcription noise, which 1 seed can't separate from the condition. The rule is applied as written anyway.
+- **Cost of the tool:** its definition is 2,621 characters, which explains most of the +23-26% in input tokens per solved task.
+- Project LLM spend after these runs: about $3.68 of the $5 cap.

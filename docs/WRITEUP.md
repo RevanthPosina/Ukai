@@ -84,6 +84,18 @@ PostgreSQL 19 came out on 2026-11-19. Most of the release is transactional and r
 - **`stats`, from `pg_stat_statements`.** A per-shape summary of the query log.
 - **Stashed estimates, from `pg_stash_advice`: not shipped.** The plan's own ship rule passed at first. On inspection, 262 of the 266 queries it covered were exact repeats in the no-cache condition. With the cache on, nothing was covered.
 
+## Finding 8: a semantic layer didn't create cross-question reuse
+
+Reuse across *different* questions had been under 1%. The idea was that a metrics layer, like dbt MetricFlow or Cube, would make agents ask for named metrics instead of writing their own SQL. Each request compiled to one canonical query per (table, grain, filters) computing every metric, so different questions at the same grain would share a cache entry.
+
+With 10 attempts per question and 1 seed:
+- Haiku used the tool in 59% of open-task attempts and 30% of held-out attempts.
+- Cross-task reuse rose from 0% to 2.4%.
+- Rows scanned *rose* 2-6% versus derivation alone, and input tokens rose about 25%, mostly from the tool's definition.
+- Held-out accuracy fell 5 points. Almost all of that was on one task where the tool returned the correct rows and Haiku garbled Cyrillic strings copying them out; the baseline made the same kind of error.
+
+The questions rarely share a grain, and within a question, caching had already captured the repeats. A semantic layer may still help accuracy or governance, but it didn't add reuse here.
+
 ## Things that didn't work, briefly
 
 - Sorting the taxi table by time: -0.7% wall time. The data was already 0.956 time-correlated, so DuckDB's zonemaps were doing the job.
@@ -92,7 +104,7 @@ PostgreSQL 19 came out on 2026-11-19. Most of the release is transactional and r
 ## Costs and honesty
 
 - **Engine overhead:** +7.5 ms per query warm (median) over raw DuckDB. That's +31% on these fast queries, and small next to agent time: each condition's 100 attempts took about 100 s of wall time with 4 workers, about 4 s per attempt.
-- **LLM spend for the whole project:** about $3.1, on Claude Haiku.
+- **LLM spend for the whole project:** about $3.7, on Claude Haiku.
 - **Labelling:** every result is labelled simulated or real, and negative results are kept.
 
 ## Limits

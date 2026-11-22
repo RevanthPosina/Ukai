@@ -33,6 +33,7 @@ All numbers come from [docs/results.md](docs/results.md), which lists the exact 
 ### What did not work (also measured)
 
 - **Single-attempt agents don't repeat themselves.** With 1 attempt per question, duplicate queries were 0% and the cache saved nothing. Reuse pays off for fan-out workloads (best-of-k, parallel agents on the same question).
+- **A metrics (semantic) layer didn't pay off on this workload.** Haiku got a `metric` tool that compiles each request to one canonical SQL per grain (1 seed). Cross-task reuse went from 0% to 2.4%, but rows scanned rose 2-6% versus D, input tokens rose about 25% (the tool definition), and held-out accuracy fell 5 points. That drop was mostly Haiku garbling Cyrillic strings when copying correct rows, which D did too.
 - **Stashed per-shape estimates (from PG19 `pg_stash_advice`) had nothing to work on.** With the cache on, 0 executed queries had three earlier runs of the same shape. In the no-cache condition, 262 of the 266 covered queries were exact repeats, which the cache would have served anyway. Not shipped.
 - **Scorecard feedback to the agent did not help.** On held-out tasks it changed neither accuracy (95% vs 94%) nor cost, and its cross-join warning was 27 of 27 false positives (since fixed).
 - **Roll-up and filter-subsumption derivation found 0 opportunities** on this workload, so only the "project" rule (rename, column subset, LIMIT prefix, reorder) ships.
@@ -65,7 +66,7 @@ Every `run()` appends exactly one log row, and the cache can be rebuilt from the
 
 ```bash
 uv sync
-uv run pytest -q                       # 351 tests
+uv run pytest -q                       # 366 tests
 uv run ukai init --synthetic 50000     # small synthetic tables
 uv run ukai run "SELECT city, count(*) FROM trips GROUP BY 1" --json
 ```
