@@ -112,7 +112,10 @@ def _anthropic_credentials() -> bool:
 def _conditions(s: str) -> list[str]:
     conds = [c.strip().upper() for c in s.split(",") if c.strip()]
     if not conds or any(c not in harness.CONDITIONS for c in conds):
-        raise SystemExit(f"conditions must be a comma list of A, B, S (got {s!r})")
+        raise SystemExit(
+            f"conditions must be a comma list of {', '.join(sorted(harness.CONDITIONS))} "
+            f"(got {s!r})"
+        )
     return conds
 
 

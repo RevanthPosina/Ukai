@@ -1,9 +1,11 @@
 """Benchmark harness: run agents against AgentEngine under conditions A (no cache), B
-(cache + single-flight) and S (B + scorecard shown to the agent + one extra system-prompt
-line), then report metrics from the query logs.
+(cache + single-flight), S (B + scorecard shown to the agent + one extra system-prompt
+line), D (B + derivation) and M (D + the metric tool + one extra system-prompt line), then
+report metrics from the query logs.
 
 Layout: <out>/<run_id>/meta.json and <out>/<run_id>/<cond>/seed<k>/{query_log.jsonl,
-results/, records.jsonl, seed.json}. Everything the report needs is read back from disk.
+results/, records.jsonl, seed.json, metric_queries.json}. Everything the report needs is
+read back from disk.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from ukaidb.agents.claude_agent import (
+    METRIC_PROMPT_LINE,
     PRICES,
     SCORECARD_PROMPT_LINE,
     SpendMeter,
@@ -30,10 +33,12 @@ from ukaidb.agents.claude_agent import (
 )
 from ukaidb.agents.tools import ToolBox
 from ukaidb.engine.api import AgentEngine
+from ukaidb.engine.metrics import MetricDefs
 from ukaidb.engine.session import Budget
 
 BENCH_DIR = Path(__file__).parent
 TASKS_PATH = BENCH_DIR / "tasks.json"
+METRICS_PATH = BENCH_DIR / "metrics.json"
 
 # cost-estimate assumptions (no API calls are made to produce an estimate)
 EST_TURNS = 8
@@ -50,6 +55,7 @@ class ConditionSpec:
     scorecard: bool  # ToolBox shows the engine scorecard to the agent
     system_extra: str | None  # appended to the system prompt; None keeps it byte-identical
     derive: bool = False  # derivation cache (Phase 4); off keeps A/B/S comparable to Phase 2-3
+    metrics: bool = False  # ToolBox offers the `metric` tool (Phase 9)
 
 
 CONDITIONS: dict[str, ConditionSpec] = {
@@ -57,6 +63,9 @@ CONDITIONS: dict[str, ConditionSpec] = {
     "B": ConditionSpec(cache=True, scorecard=False, system_extra=None),
     "S": ConditionSpec(cache=True, scorecard=True, system_extra=SCORECARD_PROMPT_LINE),
     "D": ConditionSpec(cache=True, scorecard=False, system_extra=None, derive=True),
+    "M": ConditionSpec(
+        cache=True, scorecard=False, system_extra=METRIC_PROMPT_LINE, derive=True, metrics=True
+    ),
 }
 
 EngineFactory = Callable[[Path, bool], AgentEngine]  # (state_dir, cache_enabled)
@@ -163,16 +172,19 @@ def run_seed(
     attempts: int = 1,
     scorecard: bool = False,
     system_extra: str | None = None,
+    metric_defs: MetricDefs | None = None,
 ) -> list[TaskRecord]:
     """Run all tasks for one seed on one shared engine with `workers` threads. Each task runs
     `attempts` times concurrently (parallel attempts on the same task share the engine)."""
     order = [(t, i) for t in tasks for i in range(attempts)]
     random.Random(seed).shuffle(order)  # same order for A and B at a given seed
     records: list[TaskRecord] = []
+    metric_ids: list[str] = []
     mu = threading.Lock()
 
     def work(pair: tuple[dict, int]) -> None:
         task, attempt = pair
+        tb: ToolBox | None = None
         agent_id = f"{condition}-s{seed}-{task['id']}" + (f"-a{attempt}" if attempts > 1 else "")
         if meter is not None and meter.exceeded:
             rec = TaskRecord(
@@ -197,7 +209,12 @@ def run_seed(
             session = engine.session(agent_id, budget=Budget(max_wall_ms=max_wall_ms))
             try:
                 tb = ToolBox(
-                    engine, session, row_cap=row_cap, task_id=task["id"], scorecard=scorecard
+                    engine,
+                    session,
+                    row_cap=row_cap,
+                    task_id=task["id"],
+                    scorecard=scorecard,
+                    metrics=metric_defs,
                 )
                 agent = agent_factory()
                 if system_extra and hasattr(agent, "system_extra"):
@@ -240,6 +257,8 @@ def run_seed(
                 engine.close_session(session)
         with mu:
             records.append(rec)
+            if tb is not None:
+                metric_ids.extend(tb.metric_query_ids)
 
     t0 = time.perf_counter()
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
@@ -249,6 +268,7 @@ def run_seed(
     with open(seed_dir / "records.jsonl", "w") as f:
         for r in sorted(records, key=lambda r: (r.task_id, r.attempt)):
             f.write(json.dumps(asdict(r), default=str) + "\n")
+    (seed_dir / "metric_queries.json").write_text(json.dumps(sorted(metric_ids)))
     (seed_dir / "seed.json").write_text(
         json.dumps({"wall_s": wall, "tasks": len(tasks), "attempts": attempts})
     )
@@ -272,7 +292,10 @@ def run_benchmark(
     max_wall_ms: int | None = None,
     extra_meta: dict | None = None,
     attempts: int = 1,
+    metric_defs: MetricDefs | None = None,
 ) -> Path:
+    """`metric_defs` overrides the definitions for conditions with metrics=True; by default
+    bench/metrics.json is loaded against each such condition's own engine."""
     conditions = list(conditions)
     unknown = [c for c in conditions if c not in CONDITIONS]
     if unknown:
@@ -294,6 +317,7 @@ def run_benchmark(
         "prompts": {c: system_prompt(CONDITIONS[c].system_extra) for c in conditions},
         "scorecard_shown": {c: CONDITIONS[c].scorecard for c in conditions},
         "derive": {c: CONDITIONS[c].derive for c in conditions},
+        "metrics_shown": {c: CONDITIONS[c].metrics for c in conditions},
         "created": time.time(),
         **(extra_meta or {}),
     }
@@ -306,6 +330,9 @@ def run_benchmark(
             engine = engine_factory(seed_dir, spec.cache)
             engine.derive_enabled = spec.derive
             try:
+                defs = None
+                if spec.metrics:
+                    defs = metric_defs or MetricDefs.load(METRICS_PATH, engine=engine)
                 run_seed(
                     tasks,
                     engine,
@@ -320,6 +347,7 @@ def run_benchmark(
                     attempts=attempts,
                     scorecard=spec.scorecard,
                     system_extra=spec.system_extra,
+                    metric_defs=defs,
                 )
             finally:
                 engine.close()
@@ -396,10 +424,40 @@ def _llm_cost(model: str, tin: int, tout: int) -> float | None:
     return cost_usd(model, tin, tout) if model in PRICES else None
 
 
+def cross_task_reuse_pct(log: list[dict]) -> float | None:
+    """Of the rows served by reuse (cache_hit, deduped, derived), the % whose served_from row
+    was logged for a different task_id. Rows whose source is not in the log are skipped."""
+    by_id = {r["query_id"]: r for r in log if r.get("query_id")}
+    n = cross = 0
+    for r in log:
+        if r.get("outcome") not in ("cache_hit", "deduped", "derived"):
+            continue
+        src = by_id.get(r.get("served_from") or "")
+        if src is None:
+            continue
+        n += 1
+        cross += src.get("task_id") != r.get("task_id")
+    return 100.0 * cross / n if n else None
+
+
+def metric_usage(log: list[dict], metric_ids: set[str], n_attempts: int) -> dict[str, float | None]:
+    """metric_adoption_pct: % of attempts with at least one logged metric query.
+    metric_query_pct: % of logged queries issued through the metric tool."""
+    agents = {str(r.get("agent_id")) for r in log if r.get("query_id") in metric_ids}
+    return {
+        "metric_adoption_pct": 100.0 * len(agents) / n_attempts if n_attempts else None,
+        "metric_query_pct": (
+            100.0 * sum(r.get("query_id") in metric_ids for r in log) / len(log) if log else None
+        ),
+    }
+
+
 def seed_metrics(
     seed_dir: Path, tasks_by_id: dict[str, dict], check: CheckFn, model: str | None
 ) -> dict[str, Any]:
     log = _read_jsonl(seed_dir / "query_log.jsonl")
+    mq_path = seed_dir / "metric_queries.json"
+    metric_ids = set(json.loads(mq_path.read_text())) if mq_path.exists() else set()
     recs = _read_jsonl(seed_dir / "records.jsonl")
     info_path = seed_dir / "seed.json"
     info = json.loads(info_path.read_text()) if info_path.exists() else {}
@@ -450,6 +508,8 @@ def seed_metrics(
         "wall_s": info.get("wall_s"),
         "est_error_median": statistics.median(errs) if errs else None,
         "est_error_p90": _pct(errs, 0.9),
+        "cross_task_reuse_pct": cross_task_reuse_pct(log),
+        **metric_usage(log, metric_ids, n_att),
         **warning_metrics(log),
     }
     if multi:
@@ -530,6 +590,9 @@ _ROWS = [
     ("shape_duplicate_pct", "shape-duplicate %"),
     ("cache_hit_rate", "cache hit rate"),
     ("derived_rate", "derived rate"),
+    ("cross_task_reuse_pct", "cross-task reuse %"),
+    ("metric_adoption_pct", "metric adoption %"),
+    ("metric_query_pct", "metric queries %"),
     ("llm_input_tokens_per_solved", "LLM input tokens / solved"),
     ("llm_output_tokens_per_solved", "LLM output tokens / solved"),
     ("llm_turns_per_solved", "LLM turns / solved"),
