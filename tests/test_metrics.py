@@ -176,7 +176,7 @@ def test_same_grain_is_a_cache_hit_across_metrics(defs, engine):
     r2 = metric_query(engine, engine.session("b"), defs, "trips", ["avg_fare"], by=["city"])
     assert r1.result.outcome == "executed"
     assert r2.result.outcome == "cache_hit"
-    assert r2.result.provenance.served_from == r1.result.provenance.query_id
+    assert r2.result.extra["served_from"] == r1.result.provenance.query_id
     r3 = metric_query(
         engine,
         engine.session("c"),
@@ -206,15 +206,17 @@ def test_toolbox_metric_tool_only_when_enabled(defs, engine):
 
 def test_toolbox_metric_call_envelope_cap_and_errors(defs, engine):
     tb = ToolBox(engine, engine.session("a"), row_cap=2, metrics=defs)
-    text, ok = tb.execute_tool("metric", {"table": "trips", "metrics": ["trips"], "by": ["city"]})
-    assert ok and text.startswith(UNTRUSTED_PREFIX)
+    text, is_error = tb.execute_tool(
+        "metric", {"table": "trips", "metrics": ["trips"], "by": ["city"]}
+    )
+    assert not is_error and text.startswith(UNTRUSTED_PREFIX)
     d = json.loads(text[len(UNTRUSTED_PREFIX) :])
     assert d["columns"] == ["city", "trips"] and len(d["rows"]) == 2
     assert d["row_count"] > 2 and d["truncated"] is True
     assert d["outcome"] == "executed" and d["query_id"] and "GROUP BY" in d["sql"]
     assert tb.queries == 1
-    text, ok = tb.execute_tool("metric", {"table": "trips", "metrics": ["profit"]})
-    assert "bad_metric_request" in text and "Traceback" not in text
+    text, is_error = tb.execute_tool("metric", {"table": "trips", "metrics": ["profit"]})
+    assert is_error and "bad_metric_request" in text and "Traceback" not in text
     assert tb.metric_query_ids == [d["query_id"]]
 
 
@@ -239,7 +241,7 @@ class MetricAgent:
     def __init__(self):
         self.system_extra = None
 
-    def solve(self, question, toolbox, task_id=None):
+    def solve(self, question, toolbox, task_id=None, task=None):
         if any(t["name"] == "metric" for t in toolbox.tool_defs()):
             toolbox.execute_tool("metric", {"table": "trips", "metrics": ["trips"], "by": ["city"]})
         else:

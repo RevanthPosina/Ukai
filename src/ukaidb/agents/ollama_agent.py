@@ -35,8 +35,8 @@ def normalize_host(host: str) -> str:
     return host if "://" in host else f"http://{host}"
 
 
-def ollama_tools() -> list[dict[str, Any]]:
-    """tools.TOOLS in Ollama's function-tool format."""
+def ollama_tools(tools: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """tools.TOOLS (or the given tool defs) in Ollama's function-tool format."""
     return [
         {
             "type": "function",
@@ -46,7 +46,7 @@ def ollama_tools() -> list[dict[str, Any]]:
                 "parameters": t["input_schema"],
             },
         }
-        for t in TOOLS
+        for t in (TOOLS if tools is None else tools)
     ]
 
 
@@ -114,7 +114,6 @@ class OllamaAgent:
         self.num_ctx = num_ctx
         self.timeout_s = timeout_s
         self.transport: Transport = transport or (lambda url, p: http_post(url, p, timeout_s))
-        self.tools = ollama_tools()
 
     def solve(self, task_question: str, toolbox: ToolBox, task_id: str | None = None) -> AgentRun:
         toolbox.task_id = task_id
@@ -126,13 +125,14 @@ class OllamaAgent:
         q0 = toolbox.queries
         nudged = False
         url = f"{self.host}/api/chat"
+        tools = ollama_tools(toolbox.tool_defs())
         try:
             for _ in range(self.max_turns):
                 payload = {
                     "model": self.model,
                     "stream": False,
                     "messages": messages,
-                    "tools": self.tools,
+                    "tools": tools,
                     "options": {"num_ctx": self.num_ctx, "temperature": 0},
                 }
                 resp = self.transport(url, payload)

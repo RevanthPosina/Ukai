@@ -17,6 +17,7 @@ CODES: dict[str, bool] = {
     "unknown_pool": False,
     "merge_conflict": True,  # main moved or a row conflicts; details has the report
     "sql_error": True,  # parse/bind/runtime error from the backend
+    "bad_metric_request": False,  # unknown metric/dimension/field, bad op or value (see hint)
 }
 
 

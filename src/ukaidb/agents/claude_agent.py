@@ -38,6 +38,12 @@ SCORECARD_PROMPT_LINE = (
     "Each run_query result includes a scorecard; heed its warnings."
 )
 
+# Appended in condition M only (the metric tool is offered; see docs/phase9_plan.md).
+METRIC_PROMPT_LINE = (
+    "If a question can be answered from the metric tool's definitions, prefer it; "
+    "use run_query otherwise."
+)
+
 
 def system_prompt(system_extra: str | None = None) -> str:
     return SYSTEM_PROMPT if not system_extra else f"{SYSTEM_PROMPT}\n{system_extra}"
@@ -111,6 +117,8 @@ class ClaudeAgent:
         run = AgentRun(None, False, 0, 0, 0, "max_turns", 0, model=self.model)
         messages: list[dict[str, Any]] = [{"role": "user", "content": task_question}]
         q0 = toolbox.queries
+        # a bare stand-in toolbox (tests) without tool_defs gets the default tools
+        tools = toolbox.tool_defs() if hasattr(toolbox, "tool_defs") else TOOLS
         try:
             for _ in range(self.max_turns):
                 if self.meter is not None and self.meter.exceeded:
@@ -120,7 +128,7 @@ class ClaudeAgent:
                     model=self.model,
                     max_tokens=self.max_tokens,
                     system=system_prompt(self.system_extra),
-                    tools=TOOLS,
+                    tools=tools,
                     tool_choice={"type": "auto"},
                     messages=messages,
                 )

@@ -1,0 +1,37 @@
+{
+  "taxi": {
+    "metrics": {
+      "trips": {"sql": "count(*)", "description": "number of trips"},
+      "revenue": {"sql": "sum(total_amount)", "description": "sum of total_amount (all charges)"},
+      "avg_ticket": {"sql": "avg(total_amount)", "description": "average total_amount per trip"},
+      "avg_fare": {"sql": "avg(fare_amount)", "description": "average fare_amount per trip"},
+      "avg_tip": {"sql": "avg(tip_amount)", "description": "average tip_amount per trip"},
+      "total_tip": {"sql": "sum(tip_amount)", "description": "sum of tip_amount"},
+      "avg_distance": {"sql": "avg(trip_distance)", "description": "average trip_distance per trip"},
+      "avg_congestion_surcharge": {"sql": "avg(congestion_surcharge)", "description": "average congestion_surcharge per trip (NULLs ignored)"}
+    },
+    "dimensions": {
+      "pickup_month": {"sql": "month(pickup_at)", "description": "month number of pickup_at (1-12)"},
+      "pickup_date": {"sql": "CAST(pickup_at AS DATE)", "description": "calendar date of pickup_at"},
+      "pickup_hour": {"sql": "hour(pickup_at)", "description": "hour of day of pickup_at (0-23)"},
+      "pickup_dow": {"sql": "dayofweek(pickup_at)", "description": "day of week of pickup_at (0=Sunday, 6=Saturday)"},
+      "pu_location_id": {"sql": "pu_location_id", "description": "pickup location (zone) id"},
+      "do_location_id": {"sql": "do_location_id", "description": "dropoff location (zone) id"},
+      "payment_type": {"sql": "payment_type", "description": "payment code: 1=credit card, 2=cash, 3=no charge, 4=dispute"}
+    }
+  },
+  "hits": {
+    "metrics": {
+      "hits": {"sql": "count(*)", "description": "number of hits (events)"},
+      "users": {"sql": "count(DISTINCT userid)", "description": "number of distinct userid values"}
+    },
+    "dimensions": {
+      "searchengineid": {"sql": "searchengineid", "description": "search engine id (0 = not from a search engine)"},
+      "regionid": {"sql": "regionid", "description": "region id of the visitor"},
+      "os": {"sql": "os", "description": "operating system id"},
+      "ismobile": {"sql": "ismobile", "description": "1 if the visitor was on a mobile device, else 0"},
+      "searchphrase": {"sql": "searchphrase", "description": "search phrase used ('' = none)"},
+      "event_date": {"sql": "eventdate", "description": "date of the hit (eventdate)"}
+    }
+  }
+}
