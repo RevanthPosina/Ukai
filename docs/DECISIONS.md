@@ -160,3 +160,39 @@ One line each: decision, why, date.
     - `rows_saved` sums, over reused rows (cache_hit, derived, deduped, replay), the actual_scan_rows of the executed query found by following served_from/replay_of to the root.
   - CLI: `ukai stats [--by ...] [--top N] [--json]`.
 - **MCP: `estimate_cost` folded into `explain_query`** (2026-11-21, user approved). `explain_query` returns a superset of what `estimate_cost` did: `would_serve == "cache_hit"` replaces `cached`, and `admission == "admit"` replaces `would_admit`. Two near-identical tools could make an agent pick the wrong one, and removing it saves 262 characters of tool list per request. The MCP server now has 12 tools. `AgentEngine.estimate()` is unchanged. The live demo task now also asks for `check_pool` and `rebase_pool`, which the Phase 8A tool additions had left out of it.
+
+## Phase 9 contracts
+
+- **Metrics layer** (`engine/metrics.py`, pure Python + pyarrow; no duckdb import). 2026-11-21
+  - **Definitions.** `MetricDefs(spec: dict)` and `MetricDefs.load(path)`.
+    - The spec is `{table: {"metrics": {name: {"sql", "description"}}, "dimensions": {name: {"sql", "description"}}}}`.
+    - Real definitions live in `src/ukaidb/bench/metrics.json` (JSON because there is no PyYAML).
+    - Signatures: `MetricDefs(spec, columns: dict[str, list[str]] | None = None)` and `MetricDefs.load(path, engine=None)`. With an engine, columns come from the engine's schema; the bench toolbox supplies them the same way.
+    - Accessors: `tables()`, `metric_names(table)`, `dimension_names(table)`, all in definition order.
+  - **Compile.** `defs.compile(table, metrics, by=(), filters=()) -> Compiled(sql, by, metrics)`.
+    - The SQL depends only on `(table, sorted by, canonical filters)`. It always selects every metric of the table, aliased by name, in definition order, after the by-dimensions in sorted order, aliased by name.
+    - There is a WHERE clause only when filters exist, a GROUP BY only when by is non-empty, and no ORDER BY or LIMIT.
+    - **Filters** are dicts `{field, op, value}`:
+      - field: a dimension name (its SQL is used) or a table column, checked against a column list given to MetricDefs or the engine schema
+      - op in `=, <>, <, <=, >, >=, in, between, is_null, not_null`
+      - value: a JSON scalar (number, string, bool) or a list for in/between; null is allowed only with is_null/not_null
+    - Canonical order sorts filters by `(field, op, rendered value)`. Literals: ints/floats via `repr`; strings single-quoted with `'` doubled; bools TRUE/FALSE; `in` lists rendered sorted and de-duplicated.
+    - Any violation raises `UkaiError("bad_metric_request", ...)` with a hint naming the valid names.
+  - **Query.** `metric_query(engine, session, defs, table, metrics, by=None, filters=None, order_by=None, desc=True, limit=None) -> MetricResult(table, sql, result)`.
+    - `result` is the `QueryResult` from `engine.run(session, sql)`, so caching, safety, budgets and logging are unchanged.
+    - `table` is the projection to `by + metrics` (in the request's order), sorted by `order_by` (default: the first requested metric), descending unless `desc=False`, then limited. Ties break by the by-columns ascending.
+  - Error code `bad_metric_request` (not retryable).
+- **ToolBox** (`agents/tools.py`). `ToolBox(..., metrics: MetricDefs | None = None)`.
+  - `tool_defs()` returns TOOLS plus a `metric` tool when metrics is set. Its description lists each table's metric and dimension names with descriptions.
+  - `metric(**args)` returns the untrusted envelope with `{columns, rows, row_count, truncated, outcome, query_id, sql}` and uses the row cap. Errors are structured like run_query's.
+  - Metric calls count as queries for the toolbox's query counter.
+  - The agents (claude, ollama) send `toolbox.tool_defs()` instead of the TOOLS constant.
+- **Condition M** (`bench/harness.py`).
+  - `ConditionSpec.metrics: bool = False`.
+  - `CONDITIONS["M"] = ConditionSpec(cache=True, scorecard=False, system_extra=METRIC_PROMPT_LINE, derive=True, metrics=True)`.
+  - `METRIC_PROMPT_LINE` (in agents/claude_agent.py) = "If a question can be answered from the metric tool's definitions, prefer it; use run_query otherwise."
+  - `run_benchmark(..., metric_defs: MetricDefs | None = None)` defaults to loading bench/metrics.json.
+  - Per-seed report rows:
+    - `cross_task_reuse_pct`: of the rows served by reuse (cache_hit, derived, deduped), the % whose served_from row has a different task_id
+    - `metric_adoption_pct`: % of attempts with at least one metric call
+    - `metric_query_pct`: % of logged queries issued through `metric`. The toolbox records the query_ids of its metric calls, and the harness writes them to `<seed_dir>/metric_queries.json`. The query log schema is unchanged.
