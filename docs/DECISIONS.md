@@ -197,3 +197,89 @@ One line each: decision, why, date.
     - `metric_adoption_pct`: % of attempts with at least one metric call
     - `metric_query_pct`: % of logged queries issued through `metric`. The toolbox records the query_ids of its metric calls, and the harness writes them to `<seed_dir>/metric_queries.json`. The query log schema is unchanged.
 - **Phase 9 verdict** (2026-11-21): condition M fails the pre-registered rule, with rows scanned +2.0% (open) and +5.6% (held-out) versus D, and held-out accuracy -5 points. It is recorded as a negative result in results.md. The metric tool and condition M stay in the code for reproduction. They are not on by default anywhere, and the MCP server doesn't expose them.
+
+## Phase 10 contracts
+
+Plan: `docs/phase10_plan.md`. Acceptance tests: `tests/test_commerce.py`, `tests/test_guards.py`, `tests/test_phase10_harness.py`. 2026-12-12.
+
+- **General principle for guards: when unsure, stay silent.** A false alarm costs agent tokens and trust. A missed trap only costs recall, which we measure.
+- **Commerce data** (`bench/commerce.py`; uses only pyarrow and the Backend protocol, no new dependencies).
+  - **Generate.** `generate(seed: int = 42, n_orders: int | None = 2000, base: str | Path | None = None) -> dict[str, pa.Table]`.
+    - `n_orders` is the exact orders row count. With a Contoso base, `None` keeps every base order (the real-data run); without a base, `None` is a ValueError.
+    - `base=None` builds a synthetic base. A path points at the extracted Contoso V2 Parquet folder, mapped onto the same shapes.
+    - The result is deterministic for a given (seed, n_orders, base).
+  - **Tables and columns** (exact names; the overlay owns them):
+    - `orders`: order_key, customer_key, store_key, order_ts (TIMESTAMP, UTC), status (placed|shipped|cancelled), currency_code, shipping_fee (local currency). PK order_key.
+    - `order_lines`: order_key, line_number, product_key, quantity, unit_price, gross_amount, net_amount, amount (deprecated; not equal to net_amount). Local currency. PK (order_key, line_number).
+    - `refunds`: refund_key, order_key, line_number, refund_amount (local), refund_ts. PK refund_key. A line may have more than one refund.
+    - `currency_rates`: currency_code, rate_date (DATE), rate_to_usd. PK (currency_code, rate_date). There is a rate for every currency on every calendar day from 2023-06-30 to 2025-07-01 inclusive; USD is 1.0. The governed conversion date is the **UTC date of order_ts**, for refunds too, and the catalog's definitions say so.
+    - `customers`: customer_key, name, country. PK customer_key.
+    - `customer_history`: customer_key, segment, valid_from (TIMESTAMP), valid_to (TIMESTAMP, NULL = current). PK (customer_key, valid_from). A customer's intervals don't overlap, and together they cover all of that customer's order_ts.
+    - `stores`: store_key, country, tz (IANA name). PK store_key.
+    - `products`: product_key, category, brand. PK product_key.
+    - `fiscal_calendar`: cal_date (DATE), fiscal_year, fiscal_quarter, fiscal_month. FY starts 1 July and is named by its end year, so FY2025 = 2024-07-01..2025-06-30.
+  - order_ts lies in [2023-07-01, 2025-07-01) UTC. For Contoso, dates are remapped into this window.
+  - At least 3 currencies, including USD. Cancelled share is 4-15%. Every refund_amount is > 0, and a line's total refunds are ≤ its net_amount.
+  - Module constants `TASKS_PATH` (bench/commerce_tasks.json) and `CATALOG_PATH` (bench/commerce_catalog.json).
+  - `load(engine, tables)` loads every table through `engine.load_table`. `INDEPENDENT: dict[task_id, Callable[[dict[str, pa.Table]], Any]]` recomputes one task per trap without SQL.
+- **Tasks** (`bench/commerce_tasks.json`).
+  - Each task has the usual fields (`id, split, dataset="commerce", question, reference_sql, answer`) plus:
+    - `trap`: one of T1-T8, or `"none"`
+    - `naive_sql`: str, or null for controls
+    - `expected_check`: a check name, or null
+  - 24 trap tasks (3 per trap) and 8 controls. Dev = 1 per trap + 2 controls; held-out = the rest.
+  - `expected_check`: T1 required_filter; T2, T3, T5 fanout; T4 currency_mix; T8 deprecated_column; T6, T7 null.
+  - Questions use business wording: no snake_case identifiers, and no per-trap giveaway words (see the tests).
+- **Catalog** (`bench/commerce_catalog.json`, loaded by `engine/guards.py`). It is a JSON object with these keys:
+  - `version` (1), `reporting_timezone`, `fiscal_year_start_month` (7)
+  - `definitions`: name → prose; it must include `net_revenue`
+  - `tables`: name → `{description, grain, primary_key: [col], columns: {col: description}}`
+  - `scd`: table → `{key: [col], valid_from, valid_to}`
+  - `required_filters`: a list of `{column: "table.col", measures: ["table.col"], description}`
+  - `money`: `{columns: ["table.col"], currency_column: "table.col", rates_table}`
+  - `deprecated`: `"table.col"` → `"table.col"` (the replacement)
+- **Guards** (`engine/guards.py`).
+  - `Catalog.from_dict(d)` and `Catalog.load(path)`.
+  - `catalog.hash`: the first 16 hex characters of sha256 over the canonical JSON (sorted keys, no whitespace).
+  - `catalog.describe() -> str`: deterministic prose covering every table, column description, definition, required filter, money rule and deprecation.
+  - `check_sql(sql, catalog) -> list[Check]`. It never raises: unparseable SQL gives `[]`. Output is in a stable order (check name, then message).
+  - `Check(check, severity="warn", message, hint, evidence: dict)` is a frozen dataclass with `to_dict()`.
+  - It uses DuckDB's parser only through `engine/fingerprint.py`, the existing `json_serialize_sql` path. Columns are resolved through aliases; an unqualified column is resolved only when exactly one table in scope owns it, otherwise it is ignored.
+  - Checks (aggregates here means SUM, AVG, and COUNT(col) without DISTINCT, anywhere in the query including subqueries and CTEs):
+    - `required_filter`: an aggregate reads one of a rule's `measures`, and no predicate anywhere in the query (WHERE, ON, HAVING, any depth) references the rule's `column`.
+    - `currency_mix`: SUM or AVG over a `money` column, unless the query references `rates_table`, or has an equality or IN predicate on `currency_column`.
+    - `deprecated_column`: any reference to a deprecated column. The hint names the replacement.
+    - `fanout`, defined per SELECT scope:
+      - A relation R in the scope is **preserved** when every other relation in the scope is reachable from R through many-to-one edges. An edge R→B is many-to-one when equality predicates (in ON or WHERE) of the form `B.col = <expression over other relations>` cover B's primary key.
+      - The check fires on an aggregate when **no** relation whose columns appear in its argument is preserved. For example, `sum(l.net_amount * r.rate_to_usd)` over lines→orders→rates is silent, because lines is preserved.
+      - An SCD table counts as covered when its `key` is equality-joined and the join or WHERE predicates reference both `valid_from` and `valid_to`.
+      - A derived table or CTE with GROUP BY has the GROUP BY columns as its key.
+      - A plain single-table derived relation inherits its base table's PK if it projects all of it (or `*`).
+      - Any other derived relation has an unknown key, and the check stays silent.
+      - A scope with a single relation never fires.
+- **Engine.**
+  - `AgentEngine(..., guards: Catalog | None = None)`; `engine.guards` is settable, like `derive_enabled`.
+  - With guards on, `run()` sets `QueryResult.checks` to a list of dicts (empty when clean) and `QueryResult.extra["guard_ms"]`. The log row gets `checks` (a JSON string, as with scorecard) and `guard_ms`.
+  - With guards off, `QueryResult.checks` is None and the log row has `checks=None`.
+  - The engine calls the checks as the module attribute `guards.check_sql(sql, catalog)`, so tests can inject a failure.
+  - Checks are computed on every outcome (executed, cache_hit, deduped, derived). They never change rows, the outcome or cache keys. Still exactly one log row per `run()`. An exception inside the guards logs `checks="[]"` and never fails the query.
+- **ToolBox.**
+  - `ToolBox(..., catalog: Catalog | None = None)`. When catalog is set, `schema()` adds `"catalog": catalog.describe()`.
+  - `run_query` output gets a `"checks"` list only when the engine has guards on; otherwise the key is absent, so D's output is unchanged.
+  - `receipt() -> {query_ids: [in order], snapshots: {qid: snapshot_ids}, catalog_hash: str | None, checks: [{query_id, check}]}`.
+- **Harness.**
+  - `ConditionSpec.guards: bool = False`. `CONDITIONS["G"]` = D + `guards=True` (no prompt change).
+  - `run_benchmark(..., catalog: Catalog | None = None)`:
+    - every condition's ToolBox gets the catalog
+    - guards conditions get `engine.guards = catalog`
+    - a guards condition without a catalog → ValueError
+    - meta gets `guards: {cond: bool}` and `catalog_hash`
+    - with a catalog, `TaskRecord.receipt` (default None) holds `toolbox.receipt()`
+- **Report.** These per-seed rows are None when no task has a `trap` field:
+  - `trap_accuracy_pct` and `control_accuracy_pct` (attempt-level)
+  - `trap_accuracy_by_trap` ({trap: pct})
+  - `guard_false_alarm_pct`: % of correct attempts with at least one non-empty `checks` on their log rows, joined by agent_id
+  - `guard_flagged_wrong_pct`: % of wrong attempts with at least one non-empty `checks`
+  - `guard_ms_median`
+  - The guard rows are None when no log row has non-null `checks` (guards off). Each rate is None when its denominator is 0.
+  - The plan's query-level precision proxy is replaced by these two attempt-level rates. Answer→query attribution isn't recorded, so query-level precision can't be computed honestly.

@@ -112,8 +112,8 @@ The catalog text is identical in both, so the comparison is "same knowledge, plu
 5. **Secondary metrics:**
    - accuracy per trap
    - accuracy on control tasks
-   - **guard precision:** the share of warnings on queries whose attempt ended correct without changing that query. This is the false-positive proxy.
-   - **guard recall:** the share of wrong final answers whose last query had at least one warning
+   - **guard false-alarm rate:** % of correct attempts with at least one warning (the false-positive proxy)
+   - **guard flagged-wrong rate:** % of wrong attempts with at least one warning (the recall proxy). These per-attempt rates replace the query-level precision/recall first planned: the bench doesn't record which query produced the answer.
    - tokens and dollars per solved task
    - added guard latency per query (median and p90)
 6. **Decision rule, fixed now.** G "helps" only if all of these hold:
