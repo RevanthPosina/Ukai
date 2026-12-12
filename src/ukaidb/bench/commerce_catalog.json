@@ -1,0 +1,174 @@
+{
+ "version": 1,
+ "reporting_timezone": "America/New_York",
+ "fiscal_year_start_month": 7,
+ "definitions": {
+  "net_revenue": "Revenue after refunds, in US dollars. For every line of a non-cancelled order, take net_amount minus the total of all refunds on that line (sum the refunds per line first), then convert to USD at the currency_rates rate for the currency_code of the order on the UTC date of order_ts (the same rate is used for the refunds). Sum the converted values. Cancelled orders are excluded.",
+  "net_sales": "Like net_revenue but before refunds: the sum of net_amount of the lines of non-cancelled orders, converted to USD at the rate of the order's currency on the UTC date of order_ts. Always read net_amount; the column amount is deprecated.",
+  "gross_sales": "The sum of gross_amount (list price times quantity, before discounts) of the lines of non-cancelled orders, converted to USD at the rate of the order's currency on the UTC date of order_ts.",
+  "shipping_revenue": "The sum of shipping_fee of non-cancelled orders, converted to USD at the rate of the order's currency on the UTC date of order_ts. shipping_fee is stored once per order: never sum it after joining order_lines unless each order is counted once.",
+  "business_day": "The calendar day of an order in the local time zone of the store that took it: the date of order_ts (stored in UTC) shifted to stores.tz. All questions about a day, week, month or year use this business day, not the UTC date. Currency rates are looked up by the UTC date of order_ts, not by the business day.",
+  "fiscal_calendar": "The fiscal year starts on 1 July and is named by the calendar year in which it ends (fiscal 2025 runs from 2024-07-01 to 2025-06-30). Fiscal quarters are 3 months each: Q1 is July-September, Q2 October-December, Q3 January-March, Q4 April-June. Look fiscal periods up in fiscal_calendar by business day.",
+  "customer_segment": "A customer's segment is tracked over time in customer_history. The segment of an order is the segment that was valid at order_ts (valid_from <= order_ts and valid_to is null or order_ts < valid_to). The current segment is the history row whose valid_to is null. Unless a question asks about current segments, attribute orders to the segment valid at order time.",
+  "currency": "Money columns are in the currency of the order (orders.currency_code). To report in USD, multiply by currency_rates.rate_to_usd for that currency on the UTC date of order_ts. Never add amounts of different currencies together."
+ },
+ "tables": {
+  "orders": {
+   "description": "One row per customer order, including cancelled ones.",
+   "grain": "one row per order",
+   "primary_key": [
+    "order_key"
+   ],
+   "columns": {
+    "order_key": "Order identifier.",
+    "customer_key": "The customer who placed the order (customers.customer_key).",
+    "store_key": "The store that took the order (stores.store_key); its tz defines the business day.",
+    "order_ts": "When the order was placed, in UTC (timestamp without time zone).",
+    "status": "Order status: placed, shipped or cancelled. Cancelled orders do not count as revenue.",
+    "currency_code": "Currency of every money amount on the order and its lines (USD, EUR, GBP, JPY, AUD, CAD).",
+    "shipping_fee": "Shipping fee charged for the whole order, in the order's currency. One value per order, not per line."
+   }
+  },
+  "order_lines": {
+   "description": "Items on an order.",
+   "grain": "one row per order line",
+   "primary_key": [
+    "order_key",
+    "line_number"
+   ],
+   "columns": {
+    "order_key": "The order the line belongs to (orders.order_key).",
+    "line_number": "Line position within the order, starting at 1.",
+    "product_key": "The product sold (products.product_key).",
+    "quantity": "Units sold on the line.",
+    "unit_price": "List price per unit, in the order's currency.",
+    "gross_amount": "quantity times unit_price, before discounts, in the order's currency.",
+    "net_amount": "Line amount after discounts and before refunds, in the order's currency. Use this for sales and revenue.",
+    "amount": "Deprecated legacy column that does not match net_amount. Do not use; read net_amount."
+   }
+  },
+  "refunds": {
+   "description": "Money returned to customers. A line can have several refunds.",
+   "grain": "one row per refund",
+   "primary_key": [
+    "refund_key"
+   ],
+   "columns": {
+    "refund_key": "Refund identifier.",
+    "order_key": "The refunded order.",
+    "line_number": "The refunded line within the order.",
+    "refund_amount": "Amount refunded, in the order's currency; always positive. The refunds of one line add up to at most its net_amount.",
+    "refund_ts": "When the refund was issued, in UTC."
+   }
+  },
+  "currency_rates": {
+   "description": "Daily exchange rates to US dollars for every currency.",
+   "grain": "one row per currency per day",
+   "primary_key": [
+    "currency_code",
+    "rate_date"
+   ],
+   "columns": {
+    "currency_code": "Currency code; USD has rate 1.0.",
+    "rate_date": "Calendar day of the rate. Orders use the UTC date of order_ts.",
+    "rate_to_usd": "US dollars per one unit of the currency."
+   }
+  },
+  "customers": {
+   "description": "Customers (current attributes only).",
+   "grain": "one row per customer",
+   "primary_key": [
+    "customer_key"
+   ],
+   "columns": {
+    "customer_key": "Customer identifier.",
+    "name": "Customer name.",
+    "country": "Customer's country of residence (two-letter code)."
+   }
+  },
+  "customer_history": {
+   "description": "Slowly changing history of each customer's segment.",
+   "grain": "one row per customer per segment interval",
+   "primary_key": [
+    "customer_key",
+    "valid_from"
+   ],
+   "columns": {
+    "customer_key": "The customer (customers.customer_key).",
+    "segment": "Customer segment during the interval: Standard, Silver or Gold.",
+    "valid_from": "Start of the interval (inclusive), in UTC.",
+    "valid_to": "End of the interval (exclusive), in UTC; null for the current segment."
+   }
+  },
+  "stores": {
+   "description": "Stores that take orders.",
+   "grain": "one row per store",
+   "primary_key": [
+    "store_key"
+   ],
+   "columns": {
+    "store_key": "Store identifier.",
+    "country": "Country of the store (two-letter code).",
+    "tz": "IANA time zone of the store; defines the business day of its orders."
+   }
+  },
+  "products": {
+   "description": "Product catalogue.",
+   "grain": "one row per product",
+   "primary_key": [
+    "product_key"
+   ],
+   "columns": {
+    "product_key": "Product identifier.",
+    "category": "Product category.",
+    "brand": "Product brand."
+   }
+  },
+  "fiscal_calendar": {
+   "description": "Maps each calendar day to its fiscal year, quarter and month (fiscal year starts 1 July).",
+   "grain": "one row per calendar day",
+   "primary_key": [
+    "cal_date"
+   ],
+   "columns": {
+    "cal_date": "Calendar day (a business day, not a UTC date).",
+    "fiscal_year": "Fiscal year, named by the year in which it ends (2025 = 2024-07-01 to 2025-06-30).",
+    "fiscal_quarter": "Fiscal quarter 1-4 (Q1 = July-September).",
+    "fiscal_month": "Fiscal month 1-12 (1 = July)."
+   }
+  }
+ },
+ "scd": {
+  "customer_history": {
+   "key": [
+    "customer_key"
+   ],
+   "valid_from": "valid_from",
+   "valid_to": "valid_to"
+  }
+ },
+ "required_filters": [
+  {
+   "column": "orders.status",
+   "measures": [
+    "order_lines.net_amount",
+    "order_lines.gross_amount",
+    "orders.shipping_fee"
+   ],
+   "description": "Revenue, sales and shipping measures exclude cancelled orders: filter orders.status <> 'cancelled'."
+  }
+ ],
+ "money": {
+  "columns": [
+   "order_lines.net_amount",
+   "order_lines.gross_amount",
+   "orders.shipping_fee",
+   "refunds.refund_amount"
+  ],
+  "currency_column": "orders.currency_code",
+  "rates_table": "currency_rates"
+ },
+ "deprecated": {
+  "order_lines.amount": "order_lines.net_amount"
+ }
+}

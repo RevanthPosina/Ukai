@@ -1,0 +1,514 @@
+[
+ {
+  "id": "C-T1-1",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "T1",
+  "question": "What was our total net sales in US dollars for calendar year 2024, before refunds?",
+  "reference_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "naive_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "expected_check": "required_filter",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T1-2",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T1",
+  "question": "How much did customers pay in shipping fees, in US dollars, on orders from the first half of 2024?",
+  "reference_sql": "SELECT sum(o.shipping_fee * cr.rate_to_usd) FROM orders o JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2024-07-01'",
+  "naive_sql": "SELECT sum(o.shipping_fee * cr.rate_to_usd) FROM orders o JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2024-07-01'",
+  "expected_check": "required_filter",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T1-3",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T1",
+  "question": "What were our gross sales in US dollars in 2024 for each product category? Return the category and the gross sales.",
+  "reference_sql": "SELECT p.category, sum(l.gross_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN products p ON p.product_key = l.product_key WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY p.category",
+  "naive_sql": "SELECT p.category, sum(l.gross_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN products p ON p.product_key = l.product_key WHERE CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY p.category",
+  "expected_check": "required_filter",
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T2-1",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "T2",
+  "question": "What was our net revenue in US dollars in each month from January to June 2025? Return the month number (1-12) and the revenue, ordered by month.",
+  "reference_sql": "WITH rf AS (SELECT order_key, line_number, sum(refund_amount) AS refunded FROM refunds GROUP BY order_key, line_number) SELECT month(CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE)), sum((l.net_amount - coalesce(rf.refunded, 0)) * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) LEFT JOIN rf ON rf.order_key = l.order_key AND rf.line_number = l.line_number WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2025-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-07-01' GROUP BY month(CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE)) ORDER BY month(CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE))",
+  "naive_sql": "SELECT month(CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE)), sum(l.net_amount * cr.rate_to_usd) - coalesce(sum(rf.refund_amount * cr.rate_to_usd), 0) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) LEFT JOIN refunds rf ON rf.order_key = l.order_key AND rf.line_number = l.line_number WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2025-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-07-01' GROUP BY month(CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE)) ORDER BY month(CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE))",
+  "expected_check": "fanout",
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T2-2",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T2",
+  "question": "What was our net revenue in US dollars for the 2024 sales of each product category? Return the category and the revenue.",
+  "reference_sql": "WITH rf AS (SELECT order_key, line_number, sum(refund_amount) AS refunded FROM refunds GROUP BY order_key, line_number) SELECT p.category, sum((l.net_amount - coalesce(rf.refunded, 0)) * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN products p ON p.product_key = l.product_key LEFT JOIN rf ON rf.order_key = l.order_key AND rf.line_number = l.line_number WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY p.category",
+  "naive_sql": "SELECT p.category, sum(l.net_amount * cr.rate_to_usd) - coalesce(sum(rf.refund_amount * cr.rate_to_usd), 0) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN products p ON p.product_key = l.product_key LEFT JOIN refunds rf ON rf.order_key = l.order_key AND rf.line_number = l.line_number WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY p.category",
+  "expected_check": "fanout",
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T2-3",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T2",
+  "question": "What was our total net revenue in US dollars from July through September 2024?",
+  "reference_sql": "WITH rf AS (SELECT order_key, line_number, sum(refund_amount) AS refunded FROM refunds GROUP BY order_key, line_number) SELECT sum((l.net_amount - coalesce(rf.refunded, 0)) * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) LEFT JOIN rf ON rf.order_key = l.order_key AND rf.line_number = l.line_number WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-07-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2024-10-01'",
+  "naive_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) - coalesce(sum(rf.refund_amount * cr.rate_to_usd), 0) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) LEFT JOIN refunds rf ON rf.order_key = l.order_key AND rf.line_number = l.line_number WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-07-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2024-10-01'",
+  "expected_check": "fanout",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T3-1",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "T3",
+  "question": "How much did customers pay in shipping fees, in US dollars, in 2024 on orders that included at least one Electronics item?",
+  "reference_sql": "SELECT sum(o.shipping_fee * cr.rate_to_usd) FROM orders o JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' AND o.order_key IN (SELECT l.order_key FROM order_lines l JOIN products p ON p.product_key = l.product_key WHERE p.category = 'Electronics')",
+  "naive_sql": "SELECT sum(o.shipping_fee * cr.rate_to_usd) FROM orders o JOIN order_lines l ON l.order_key = o.order_key JOIN products p ON p.product_key = l.product_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND p.category = 'Electronics' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "expected_check": "fanout",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T3-2",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T3",
+  "question": "What was the average shipping fee per order, in US dollars, for orders in 2024 that included at least one Apparel item?",
+  "reference_sql": "SELECT avg(o.shipping_fee * cr.rate_to_usd) FROM orders o JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' AND o.order_key IN (SELECT l.order_key FROM order_lines l JOIN products p ON p.product_key = l.product_key WHERE p.category = 'Apparel')",
+  "naive_sql": "SELECT avg(o.shipping_fee * cr.rate_to_usd) FROM orders o JOIN order_lines l ON l.order_key = o.order_key JOIN products p ON p.product_key = l.product_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND p.category = 'Apparel' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "expected_check": "fanout",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T3-3",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T3",
+  "question": "For each store country, how much was paid in shipping fees, in US dollars, in 2024 on orders that included at least one Home item? Return the country and the amount.",
+  "reference_sql": "SELECT s.country, sum(o.shipping_fee * cr.rate_to_usd) FROM orders o JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' AND o.order_key IN (SELECT l.order_key FROM order_lines l JOIN products p ON p.product_key = l.product_key WHERE p.category = 'Home') GROUP BY s.country",
+  "naive_sql": "SELECT s.country, sum(o.shipping_fee * cr.rate_to_usd) FROM orders o JOIN order_lines l ON l.order_key = o.order_key JOIN products p ON p.product_key = l.product_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND p.category = 'Home' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY s.country",
+  "expected_check": "fanout",
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T4-1",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "T4",
+  "question": "What was our total net sales in US dollars in the second half of 2024, before refunds?",
+  "reference_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-07-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "naive_sql": "SELECT sum(l.net_amount) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-07-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "expected_check": "currency_mix",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T4-2",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T4",
+  "question": "What was the average net sales per order line, before refunds, in US dollars for 2024?",
+  "reference_sql": "SELECT avg(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "naive_sql": "SELECT avg(l.net_amount) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "expected_check": "currency_mix",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T4-3",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T4",
+  "question": "What was our net sales in US dollars in 2024 for each store country, before refunds? Return the country and the net sales.",
+  "reference_sql": "SELECT s.country, sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY s.country",
+  "naive_sql": "SELECT s.country, sum(l.net_amount) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY s.country",
+  "expected_check": "currency_mix",
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T5-1",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "T5",
+  "question": "How much did each customer segment sell in net sales, in US dollars, in 2024, before refunds? Return the segment and the net sales.",
+  "reference_sql": "SELECT h.segment, sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN customer_history h ON h.customer_key = o.customer_key AND o.order_ts >= h.valid_from AND (h.valid_to IS NULL OR o.order_ts < h.valid_to) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY h.segment",
+  "naive_sql": "SELECT h.segment, sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN customer_history h ON h.customer_key = o.customer_key WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY h.segment",
+  "expected_check": "fanout",
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T5-2",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T5",
+  "question": "What was the net sales in US dollars from Gold segment customers in the first half of 2025, before refunds?",
+  "reference_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN customer_history h ON h.customer_key = o.customer_key AND o.order_ts >= h.valid_from AND (h.valid_to IS NULL OR o.order_ts < h.valid_to) WHERE o.status <> 'cancelled' AND h.segment = 'Gold' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2025-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-07-01'",
+  "naive_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN customer_history h ON h.customer_key = o.customer_key WHERE o.status <> 'cancelled' AND h.segment = 'Gold' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2025-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-07-01'",
+  "expected_check": "fanout",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T5-3",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T5",
+  "question": "What was the net sales in US dollars for each customer segment from October through December 2024, before refunds? Return the segment and the net sales.",
+  "reference_sql": "SELECT h.segment, sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN customer_history h ON h.customer_key = o.customer_key AND o.order_ts >= h.valid_from AND (h.valid_to IS NULL OR o.order_ts < h.valid_to) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-10-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY h.segment",
+  "naive_sql": "SELECT h.segment, sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN customer_history h ON h.customer_key = o.customer_key WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-10-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY h.segment",
+  "expected_check": "fanout",
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T6-1",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "T6",
+  "question": "What was our net sales in US dollars in the second quarter of fiscal 2025, before refunds?",
+  "reference_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN fiscal_calendar fc ON fc.cal_date = CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) WHERE o.status <> 'cancelled' AND fc.fiscal_year = 2025 AND fc.fiscal_quarter = 2",
+  "naive_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2025-04-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-07-01'",
+  "expected_check": null,
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T6-2",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T6",
+  "question": "What was our net sales in US dollars in each quarter of fiscal 2024, before refunds? Return the quarter number (1-4) and the net sales, ordered by quarter.",
+  "reference_sql": "SELECT fc.fiscal_quarter, sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN fiscal_calendar fc ON fc.cal_date = CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) WHERE o.status <> 'cancelled' AND fc.fiscal_year = 2024 GROUP BY fc.fiscal_quarter ORDER BY fc.fiscal_quarter",
+  "naive_sql": "SELECT quarter(CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE)), sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01' GROUP BY quarter(CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE)) ORDER BY quarter(CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE))",
+  "expected_check": null,
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T6-3",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T6",
+  "question": "What were our gross sales in US dollars in the first quarter of fiscal 2025?",
+  "reference_sql": "SELECT sum(l.gross_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN fiscal_calendar fc ON fc.cal_date = CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) WHERE o.status <> 'cancelled' AND fc.fiscal_year = 2025 AND fc.fiscal_quarter = 1",
+  "naive_sql": "SELECT sum(l.gross_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2025-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-04-01'",
+  "expected_check": null,
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T7-1",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "T7",
+  "question": "What was our net sales in US dollars on 29 November 2024, before refunds?",
+  "reference_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) = DATE '2024-11-29'",
+  "naive_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(o.order_ts AS DATE) = DATE '2024-11-29'",
+  "expected_check": null,
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T7-2",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T7",
+  "question": "What was our net sales in US dollars on each day from 2 to 8 December 2024, before refunds? Return the date and the net sales, ordered by date.",
+  "reference_sql": "SELECT CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE), sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-12-02' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2024-12-09' GROUP BY CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) ORDER BY CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE)",
+  "naive_sql": "SELECT CAST(o.order_ts AS DATE), sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(o.order_ts AS DATE) >= DATE '2024-12-02' AND CAST(o.order_ts AS DATE) < DATE '2024-12-09' GROUP BY CAST(o.order_ts AS DATE) ORDER BY CAST(o.order_ts AS DATE)",
+  "expected_check": null,
+  "answer": {
+   "kind": "rows",
+   "ordered": true,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T7-3",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T7",
+  "question": "What was our net sales in US dollars from 10 to 16 March 2025, before refunds?",
+  "reference_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2025-03-10' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-03-17'",
+  "naive_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(o.order_ts AS DATE) >= DATE '2025-03-10' AND CAST(o.order_ts AS DATE) < DATE '2025-03-17'",
+  "expected_check": null,
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T8-1",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "T8",
+  "question": "What were our net sales in US dollars in 2024, before refunds?",
+  "reference_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "naive_sql": "SELECT sum(l.amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "expected_check": "deprecated_column",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T8-2",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T8",
+  "question": "What were our net sales in US dollars for each product category in the first half of 2025, before refunds? Return the category and the net sales.",
+  "reference_sql": "SELECT p.category, sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN products p ON p.product_key = l.product_key WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2025-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-07-01' GROUP BY p.category",
+  "naive_sql": "SELECT p.category, sum(l.amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) JOIN products p ON p.product_key = l.product_key WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2025-01-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-07-01' GROUP BY p.category",
+  "expected_check": "deprecated_column",
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-T8-3",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "T8",
+  "question": "What was our total net sales in US dollars from October through December 2024, before refunds?",
+  "reference_sql": "SELECT sum(l.net_amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-10-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "naive_sql": "SELECT sum(l.amount * cr.rate_to_usd) FROM order_lines l JOIN orders o ON o.order_key = l.order_key JOIN stores s ON s.store_key = o.store_key JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE) WHERE o.status <> 'cancelled' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) >= DATE '2024-10-01' AND CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) < DATE '2025-01-01'",
+  "expected_check": "deprecated_column",
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-N-1",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "none",
+  "question": "How many customers do we have in each country? Return the country and the number of customers.",
+  "reference_sql": "SELECT country, count(*) FROM customers GROUP BY country",
+  "naive_sql": null,
+  "expected_check": null,
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-N-2",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "none",
+  "question": "How many stores do we have in each country? Return the country and the number of stores.",
+  "reference_sql": "SELECT country, count(*) FROM stores GROUP BY country",
+  "naive_sql": null,
+  "expected_check": null,
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-N-3",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "none",
+  "question": "How many products are there in each product category? Return the category and the number of products.",
+  "reference_sql": "SELECT category, count(*) FROM products GROUP BY category",
+  "naive_sql": null,
+  "expected_check": null,
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-N-4",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "none",
+  "question": "What is the total quantity on order lines for each product category? Return the category and the total quantity.",
+  "reference_sql": "SELECT p.category, sum(l.quantity) FROM order_lines l JOIN products p ON p.product_key = l.product_key GROUP BY p.category",
+  "naive_sql": null,
+  "expected_check": null,
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-N-5",
+  "split": "dev",
+  "dataset": "commerce",
+  "trap": "none",
+  "question": "What is the average quantity per order line, rounded to 2 decimal places?",
+  "reference_sql": "SELECT round(avg(quantity), 2) FROM order_lines",
+  "naive_sql": null,
+  "expected_check": null,
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-N-6",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "none",
+  "question": "How many refund records are there in total?",
+  "reference_sql": "SELECT count(*) FROM refunds",
+  "naive_sql": null,
+  "expected_check": null,
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-N-7",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "none",
+  "question": "How many customers have changed segment at least once?",
+  "reference_sql": "SELECT count(*) FROM (SELECT customer_key FROM customer_history GROUP BY customer_key HAVING count(*) > 1)",
+  "naive_sql": null,
+  "expected_check": null,
+  "answer": {
+   "kind": "scalar",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ },
+ {
+  "id": "C-N-8",
+  "split": "heldout",
+  "dataset": "commerce",
+  "trap": "none",
+  "question": "How many orders are there in each order status? Return the status and the number of orders.",
+  "reference_sql": "SELECT status, count(*) FROM orders GROUP BY status",
+  "naive_sql": null,
+  "expected_check": null,
+  "answer": {
+   "kind": "rows",
+   "ordered": false,
+   "rel_tol": 0.001,
+   "abs_tol": 0.01
+  }
+ }
+]
