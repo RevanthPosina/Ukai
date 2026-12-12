@@ -56,6 +56,10 @@ Build a Python control layer over DuckDB first, prove each idea with numbers, th
 
 **Done:** repo, demo and post published and linked from portfolio.
 
+### Later phases
+
+Phases 3 and 5-9 have their own plans in `docs/phaseN_plan.md`. Phase 10 ([phase10_plan.md](phase10_plan.md), proposed 2026-12-12) tests a repositioning as an *Agent Data Access Runtime*: semantic guards against a declared catalog, measured on a commerce warehouse with planted traps.
+
 ### Start here
 
 - [ ] Create the repo and move the two POC files in
