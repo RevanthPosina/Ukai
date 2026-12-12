@@ -145,6 +145,15 @@ def test_orders_window_status_and_currencies(tables):
     assert "USD" in cur and len(cur) >= 3
 
 
+def test_no_orders_near_month_boundaries(tables):
+    """Isolates T7: month/quarter/year windows give the same answer in UTC and store-local
+    time, so only day-level (T7) questions depend on the timezone."""
+    for ts in tables["orders"].column("order_ts").to_pylist():
+        nxt = dt.datetime(ts.year + ts.month // 12, ts.month % 12 + 1, 1)
+        cur = dt.datetime(ts.year, ts.month, 1)
+        assert ts - cur >= dt.timedelta(hours=14) and nxt - ts > dt.timedelta(hours=14), ts
+
+
 def test_rates_cover_every_day(tables):
     r = tables["currency_rates"]
     have = set(
@@ -278,6 +287,13 @@ def test_questions_use_business_wording(tasks):
         assert not re.search(r"\bSELECT\b|\bFROM\b|\bWHERE\b", q), t["id"]
         for w in GIVEAWAYS.get(t["trap"], []):
             assert not re.search(rf"\b{w}\b", q.lower()), f"{t['id']}: giveaway {w!r}"
+
+
+def test_unguarded_traps_stay_in_their_own_tasks(tasks):
+    """Refunds (T2) are needed only by T2 tasks; controls may count refund records."""
+    for t in tasks:
+        if t["trap"] not in ("T2", "none"):
+            assert "refunds" not in t["reference_sql"].lower(), t["id"]
 
 
 def test_reference_answers_are_usable(tasks, engine):

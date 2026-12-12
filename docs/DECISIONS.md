@@ -219,6 +219,8 @@ Plan: `docs/phase10_plan.md`. Acceptance tests: `tests/test_commerce.py`, `tests
     - `products`: product_key, category, brand. PK product_key.
     - `fiscal_calendar`: cal_date (DATE), fiscal_year, fiscal_quarter, fiscal_month. FY starts 1 July and is named by its end year, so FY2025 = 2024-07-01..2025-06-30.
   - order_ts lies in [2023-07-01, 2025-07-01) UTC. For Contoso, dates are remapped into this window.
+  - No order_ts falls within 14 hours of a UTC calendar-month boundary. That way month, quarter and year windows are the same in UTC and in store-local time, and only day-level (T7) questions depend on the timezone. This is a measurement design choice that isolates T7, recorded here as one.
+  - Trap isolation: only T2 tasks need refunds; the other trap tasks ask for figures before refunds (for example, net sales). Required filters (T1) and currency conversion (T4) are background requirements of every money task, and both have guards.
   - At least 3 currencies, including USD. Cancelled share is 4-15%. Every refund_amount is > 0, and a line's total refunds are ≤ its net_amount.
   - Module constants `TASKS_PATH` (bench/commerce_tasks.json) and `CATALOG_PATH` (bench/commerce_catalog.json).
   - `load(engine, tables)` loads every table through `engine.load_table`. `INDEPENDENT: dict[task_id, Callable[[dict[str, pa.Table]], Any]]` recomputes one task per trap without SQL.
@@ -281,5 +283,12 @@ Plan: `docs/phase10_plan.md`. Acceptance tests: `tests/test_commerce.py`, `tests
   - `guard_false_alarm_pct`: % of correct attempts with at least one non-empty `checks` on their log rows, joined by agent_id
   - `guard_flagged_wrong_pct`: % of wrong attempts with at least one non-empty `checks`
   - `guard_ms_median`
-  - The guard rows are None when no log row has non-null `checks` (guards off). Each rate is None when its denominator is 0.
+  - The guard rows are None when no log row has non-null `checks` (guards off), whether or not tasks have a `trap` field. Each rate is None when its denominator is 0.
+- **As built, accepted at review** (2026-12-12):
+  - `Check` field order is `(check, message, hint, evidence, severity="warn")`, and `to_dict()` returns the contract's keys.
+  - `engine/log.py` LOG_SCHEMA gains `checks` and `guard_ms`; older JSONL logs read fine.
+  - `required_filter` counts a column in CASE WHEN or an aggregate FILTER as a predicate, and an unresolved column that matches by name counts as satisfied (stay silent).
+  - `fanout` skips any scope with an unknown key or an ASOF, NATURAL, POSITIONAL or LATERAL join.
+  - Guards keep a per-catalog memo by SQL string, capped at 4,096 entries. The cold median `guard_ms` is 0.9 ms on the commerce SQL.
+  - Lead probe: correct USING, comma-join, NOT IN, filtered-CTE and EXISTS variants are silent; a fan-out join and a missing status filter fire.
   - The plan's query-level precision proxy is replaced by these two attempt-level rates. Answer→query attribution isn't recorded, so query-level precision can't be computed honestly.
