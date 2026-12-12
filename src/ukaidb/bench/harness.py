@@ -34,6 +34,7 @@ from ukaidb.agents.claude_agent import (
 )
 from ukaidb.agents.tools import ToolBox
 from ukaidb.engine.api import AgentEngine
+from ukaidb.engine.guards import Catalog
 from ukaidb.engine.metrics import MetricDefs
 from ukaidb.engine.session import Budget
 
@@ -57,6 +58,7 @@ class ConditionSpec:
     system_extra: str | None  # appended to the system prompt; None keeps it byte-identical
     derive: bool = False  # derivation cache (Phase 4); off keeps A/B/S comparable to Phase 2-3
     metrics: bool = False  # ToolBox offers the `metric` tool (Phase 9)
+    guards: bool = False  # engine runs the semantic guards and shows checks (Phase 10)
 
 
 CONDITIONS: dict[str, ConditionSpec] = {
@@ -67,6 +69,7 @@ CONDITIONS: dict[str, ConditionSpec] = {
     "M": ConditionSpec(
         cache=True, scorecard=False, system_extra=METRIC_PROMPT_LINE, derive=True, metrics=True
     ),
+    "G": ConditionSpec(cache=True, scorecard=False, system_extra=None, derive=True, guards=True),
 }
 
 EngineFactory = Callable[[Path, bool], AgentEngine]  # (state_dir, cache_enabled)
@@ -151,6 +154,7 @@ class TaskRecord:
     wall_s: float
     skipped: bool = False
     attempt: int = 0
+    receipt: dict | None = None  # ToolBox.receipt(), when a catalog is in play (Phase 10)
 
 
 def _call_solve(agent: Any, task: dict, toolbox: ToolBox) -> Any:
@@ -176,6 +180,7 @@ def run_seed(
     metric_defs: MetricDefs | None = None,
     save_transcripts: bool = False,
     check: CheckFn | None = None,
+    catalog: Catalog | None = None,
 ) -> list[TaskRecord]:
     """Run all tasks for one seed on one shared engine with `workers` threads. Each task runs
     `attempts` times concurrently (parallel attempts on the same task share the engine).
@@ -222,6 +227,7 @@ def run_seed(
                     task_id=task["id"],
                     scorecard=scorecard,
                     metrics=metric_defs,
+                    catalog=catalog,
                 )
                 agent = agent_factory()
                 if system_extra and hasattr(agent, "system_extra"):
@@ -242,6 +248,7 @@ def run_seed(
                     r.error,
                     time.perf_counter() - t0,
                     attempt=attempt,
+                    receipt=tb.receipt() if catalog is not None else None,
                 )
             except Exception as e:
                 rec = TaskRecord(
@@ -259,6 +266,7 @@ def run_seed(
                     f"{type(e).__name__}: {e}",
                     time.perf_counter() - t0,
                     attempt=attempt,
+                    receipt=tb.receipt() if catalog is not None and tb is not None else None,
                 )
             finally:
                 engine.close_session(session)
@@ -353,14 +361,20 @@ def run_benchmark(
     metric_defs: MetricDefs | None = None,
     save_transcripts: bool = False,
     check: CheckFn | None = None,
+    catalog: Catalog | None = None,
 ) -> Path:
-    """`save_transcripts` writes per-seed transcripts.jsonl graded with `check` (default: the
-    bench checker). `metric_defs` overrides the definitions for conditions with metrics=True;
+    """`catalog` (Phase 10) goes to every condition's ToolBox; conditions with guards=True also
+    turn the engine's guards on and require it. `save_transcripts` writes per-seed
+    transcripts.jsonl graded with `check` (default: the bench checker). `metric_defs`
+    overrides the definitions for conditions with metrics=True;
     by default bench/metrics.json is loaded against each such condition's own engine."""
     conditions = list(conditions)
     unknown = [c for c in conditions if c not in CONDITIONS]
     if unknown:
         raise ValueError(f"unknown conditions {unknown}; known: {sorted(CONDITIONS)}")
+    needs = [c for c in conditions if CONDITIONS[c].guards]
+    if needs and catalog is None:
+        raise ValueError(f"conditions {needs} use guards and need a catalog (pass catalog=...)")
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     run_dir = Path(out_dir) / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -379,6 +393,8 @@ def run_benchmark(
         "scorecard_shown": {c: CONDITIONS[c].scorecard for c in conditions},
         "derive": {c: CONDITIONS[c].derive for c in conditions},
         "metrics_shown": {c: CONDITIONS[c].metrics for c in conditions},
+        "guards": {c: CONDITIONS[c].guards for c in conditions},
+        "catalog_hash": catalog.hash if catalog is not None else None,
         "transcripts": save_transcripts,
         "created": time.time(),
         **(extra_meta or {}),
@@ -391,6 +407,8 @@ def run_benchmark(
             spec = CONDITIONS[cond]
             engine = engine_factory(seed_dir, spec.cache)
             engine.derive_enabled = spec.derive
+            if spec.guards:
+                engine.guards = catalog
             try:
                 defs = None
                 if spec.metrics:
@@ -412,6 +430,7 @@ def run_benchmark(
                     metric_defs=defs,
                     save_transcripts=save_transcripts,
                     check=check,
+                    catalog=catalog,
                 )
             finally:
                 engine.close()
@@ -516,6 +535,68 @@ def metric_usage(log: list[dict], metric_ids: set[str], n_attempts: int) -> dict
     }
 
 
+def _rate(num: int, den: int) -> float | None:
+    return 100.0 * num / den if den else None
+
+
+def trap_metrics(graded: list[tuple[dict, bool]], tasks_by_id: dict[str, dict]) -> dict[str, Any]:
+    """Attempt-level accuracy on trap tasks vs controls (tasks with a `trap` field; trap
+    "none" marks a control). All None when no task carries a `trap` field."""
+    none: dict[str, Any] = {
+        "trap_accuracy_pct": None,
+        "control_accuracy_pct": None,
+        "trap_accuracy_by_trap": None,
+    }
+    if not any("trap" in t for t in tasks_by_id.values()):
+        return none
+    t_n = t_ok = c_n = c_ok = 0
+    by: dict[str, list[int]] = {}
+    for r, ok in graded:
+        trap = tasks_by_id.get(r["task_id"], {}).get("trap")
+        if trap is None:
+            continue
+        if trap == "none":
+            c_n += 1
+            c_ok += ok
+        else:
+            t_n += 1
+            t_ok += ok
+            n_ok = by.setdefault(trap, [0, 0])
+            n_ok[0] += 1
+            n_ok[1] += ok
+    return {
+        "trap_accuracy_pct": _rate(t_ok, t_n),
+        "control_accuracy_pct": _rate(c_ok, c_n),
+        "trap_accuracy_by_trap": {k: 100.0 * v[1] / v[0] for k, v in sorted(by.items())} or None,
+    }
+
+
+def guard_metrics(graded: list[tuple[dict, bool]], log: list[dict]) -> dict[str, float | None]:
+    """Attempt-level guard rates, joining attempts to log rows by agent_id. All None when no
+    log row carries checks (guards off)."""
+    if not any(r.get("checks") is not None for r in log):
+        return {
+            "guard_false_alarm_pct": None,
+            "guard_flagged_wrong_pct": None,
+            "guard_ms_median": None,
+        }
+    flagged: set[str] = set()
+    for r in log:
+        try:
+            if json.loads(r.get("checks") or "[]"):
+                flagged.add(str(r.get("agent_id")))
+        except (ValueError, TypeError):
+            continue
+    right = [r for r, ok in graded if ok]
+    wrong = [r for r, ok in graded if not ok]
+    ms = [r["guard_ms"] for r in log if r.get("guard_ms") is not None]
+    return {
+        "guard_false_alarm_pct": _rate(sum(r["agent_id"] in flagged for r in right), len(right)),
+        "guard_flagged_wrong_pct": _rate(sum(r["agent_id"] in flagged for r in wrong), len(wrong)),
+        "guard_ms_median": statistics.median(ms) if ms else None,
+    }
+
+
 def seed_metrics(
     seed_dir: Path, tasks_by_id: dict[str, dict], check: CheckFn, model: str | None
 ) -> dict[str, Any]:
@@ -529,6 +610,7 @@ def seed_metrics(
     multi = any(r.get("attempt", 0) > 0 for r in recs)
     verdicts: dict[str, dict] = {}
     n_correct = 0
+    graded: list[tuple[dict, bool]] = []
     for r in attempted:
         ok, why = False, "no answer submitted"
         if r["submitted"]:
@@ -538,6 +620,7 @@ def seed_metrics(
             except Exception as e:  # a malformed answer is wrong, not a crash
                 ok, why = False, f"checker error: {type(e).__name__}: {e}"
         n_correct += ok
+        graded.append((r, bool(ok)))
         prev = verdicts.get(r["task_id"])
         if prev is None or (ok and not prev["correct"]):
             verdicts[r["task_id"]] = {"correct": ok, "reason": why}
@@ -575,6 +658,8 @@ def seed_metrics(
         "cross_task_reuse_pct": cross_task_reuse_pct(log),
         **metric_usage(log, metric_ids, n_att),
         **warning_metrics(log),
+        **trap_metrics(graded, tasks_by_id),
+        **guard_metrics(graded, log),
     }
     if multi:
         m["attempt_success_pct"] = 100.0 * n_correct / n_att if n_att else None
@@ -591,11 +676,26 @@ def seed_metrics(
     return m
 
 
+def _vals(per_seed: list[dict], key: str, trap: str) -> list[float]:
+    return [s[key][trap] for s in per_seed if (s.get(key) or {}).get(trap) is not None]
+
+
 def _agg(per_seed: list[dict]) -> tuple[dict, dict]:
     mean: dict[str, float | None] = {}
     sd: dict[str, float | None] = {}
     for k in per_seed[0]:
         if k == "per_task":
+            continue
+        if k == "trap_accuracy_by_trap":
+            traps = sorted({t for s in per_seed for t in (s.get(k) or {})})
+            mean[k] = {
+                t: statistics.fmean(x) for t in traps if (x := _vals(per_seed, k, t))
+            } or None
+            sd[k] = {
+                t: statistics.stdev(x) if len(x) > 1 else 0.0
+                for t in traps
+                if (x := _vals(per_seed, k, t))
+            } or None
             continue
         vals = [s[k] for s in per_seed if s.get(k) is not None]
         mean[k] = statistics.fmean(vals) if vals else None
@@ -664,6 +764,11 @@ _ROWS = [
     ("warnings_per_query", "warnings / query (mean count)"),
     ("warned_query_pct", "queries with any warning %"),
     ("warned_then_cleaner_pct", "warned queries followed by a cleaner next query %"),
+    ("trap_accuracy_pct", "trap accuracy % (attempts)"),
+    ("control_accuracy_pct", "control accuracy % (attempts)"),
+    ("guard_false_alarm_pct", "guard false-alarm % (correct attempts warned)"),
+    ("guard_flagged_wrong_pct", "guard flagged % of wrong attempts"),
+    ("guard_ms_median", "guard ms (median)"),
     ("wall_s", "wall time (s)"),
     ("est_error_median", "estimator error median"),
     ("est_error_p90", "estimator error p90"),
@@ -698,7 +803,8 @@ def format_report(report: dict[str, Any]) -> str:
     ]
     for key, label in _ROWS:
         none = not any(conds[c]["mean"].get(key) is not None for c in names)
-        if none and (key.startswith("llm") or key == "attempt_success_pct"):
+        optional = key.startswith(("llm", "guard", "trap", "control"))
+        if none and (optional or key == "attempt_success_pct"):
             continue
         if report.get("attempts", 1) > 1 and key in _PER_ATTEMPT:
             label = label.replace("/ task", "/ attempt")
@@ -706,6 +812,15 @@ def format_report(report: dict[str, Any]) -> str:
             f"{_fmt(conds[c]['mean'].get(key))} ({_fmt(conds[c]['stdev'].get(key))})" for c in names
         ]
         out.append(f"| {label} | " + " | ".join(cells) + " |")
+    by_trap = {c: conds[c]["mean"].get("trap_accuracy_by_trap") or {} for c in names}
+    traps = sorted({t for d in by_trap.values() for t in d})
+    for t in traps:
+        cells = []
+        for c in names:
+            m = (conds[c]["mean"].get("trap_accuracy_by_trap") or {}).get(t)
+            v = (conds[c]["stdev"].get("trap_accuracy_by_trap") or {}).get(t)
+            cells.append(f"{_fmt(m)} ({_fmt(v)})")
+        out.append(f"| trap accuracy % {t} | " + " | ".join(cells) + " |")
     if report.get("spent_usd") is not None:
         out += ["", f"LLM spend: ${report['spent_usd']:.4f}"]
     return "\n".join(out)

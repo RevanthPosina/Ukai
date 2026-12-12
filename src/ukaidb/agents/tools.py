@@ -16,6 +16,7 @@ from typing import Any
 
 from ukaidb.engine.api import AgentEngine
 from ukaidb.engine.errors import UkaiError
+from ukaidb.engine.guards import Catalog
 from ukaidb.engine.metrics import OPS, MetricDefs, metric_query
 from ukaidb.engine.session import Session
 
@@ -159,6 +160,7 @@ class ToolBox:
         task_id: str | None = None,
         scorecard: bool = False,
         metrics: MetricDefs | None = None,
+        catalog: Catalog | None = None,
     ) -> None:
         self.engine = engine
         self.session = session
@@ -166,7 +168,11 @@ class ToolBox:
         self.task_id = task_id
         self.scorecard = scorecard  # condition S: show the engine scorecard to the agent
         self.metrics = metrics  # condition M: offer the `metric` tool
+        self.catalog = catalog  # governed catalog, described in schema()
         self.queries = 0
+        self._receipt_ids: list[str] = []  # successful run_query/metric query ids, in order
+        self._receipt_snaps: dict[str, dict[str, str]] = {}
+        self._receipt_checks: list[dict[str, str]] = []
         self.metric_query_ids: list[str] = []  # query ids of this toolbox's metric calls
         self._schema: dict[str, Any] | None = None
         self._mu = threading.Lock()
@@ -185,7 +191,10 @@ class ToolBox:
         except UkaiError as e:
             return {"status": "error", "error": e.to_dict()}
         self._tls.last_query_id = res.provenance.query_id
+        self._record(res)
         out = self._payload(res.table, res.outcome)
+        if self.engine.guards is not None and res.checks is not None:
+            out["checks"] = res.checks
         if self.scorecard and res.scorecard is not None:
             card = {**res.scorecard, "warnings": list(res.scorecard["warnings"])}  # a copy
             card["truncated"] = out["truncated"]
@@ -193,6 +202,25 @@ class ToolBox:
                 card["warnings"].append("truncated_result")
             out["scorecard"] = card
         return out
+
+    def _record(self, res: Any) -> None:
+        qid = res.provenance.query_id
+        with self._mu:
+            self._receipt_ids.append(qid)
+            self._receipt_snaps[qid] = dict(res.provenance.snapshot_ids)
+            for c in res.checks or []:
+                self._receipt_checks.append({"query_id": qid, "check": c["check"]})
+
+    def receipt(self) -> dict[str, Any]:
+        """What this toolbox's agent saw: its successful query ids (in order), the snapshots
+        they read, the catalog it was given and the guard checks that fired."""
+        with self._mu:
+            return {
+                "query_ids": list(self._receipt_ids),
+                "snapshots": {q: dict(s) for q, s in self._receipt_snaps.items()},
+                "catalog_hash": self.catalog.hash if self.catalog is not None else None,
+                "checks": [dict(c) for c in self._receipt_checks],
+            }
 
     def _payload(self, t: Any, outcome: str) -> dict[str, Any]:
         head = t.slice(0, self.row_cap)
@@ -251,7 +279,10 @@ class ToolBox:
             self.queries += 1
             self.metric_query_ids.append(qid)
         self._tls.last_query_id = qid
+        self._record(r.result)
         out = self._payload(r.table, r.result.outcome)
+        if self.engine.guards is not None and r.result.checks is not None:
+            out["checks"] = r.result.checks
         out["query_id"] = qid
         out["sql"] = r.sql
         return out
@@ -280,6 +311,8 @@ class ToolBox:
         finally:
             be.close_session(sid)
         self._schema = {"tables": tables}
+        if self.catalog is not None:
+            self._schema["catalog"] = self.catalog.describe()
         return self._schema
 
     def execute_tool(self, name: str, args: dict[str, Any]) -> tuple[str, bool]:

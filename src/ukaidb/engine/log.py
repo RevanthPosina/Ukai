@@ -49,6 +49,8 @@ LOG_SCHEMA = pa.schema(
         ("served_from", pa.string()),  # query_id whose result was served (hit/dedup/replay)
         ("replay_of", pa.string()),  # set when served by idempotency key
         ("scorecard", pa.string()),  # JSON, Phase 3
+        ("checks", pa.string()),  # JSON list of guard checks, Phase 10; null = guards off
+        ("guard_ms", pa.float64()),  # time spent in the guards; null = guards off
     ]
 )
 
