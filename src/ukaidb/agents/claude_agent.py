@@ -6,6 +6,7 @@ environment for credentials.
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 from typing import Any
@@ -95,6 +96,28 @@ def _usage(resp: Any) -> tuple[int, int]:
     return tin, int(getattr(u, "output_tokens", 0) or 0)
 
 
+def _assistant_entry(content: Any, uses: list[Any]) -> dict[str, Any]:
+    """One assistant turn as a JSON-safe transcript entry (text + OpenAI-style tool_calls)."""
+    text = "\n".join(
+        str(getattr(b, "text", "")) for b in content if getattr(b, "type", None) == "text"
+    )
+    entry: dict[str, Any] = {"role": "assistant", "content": text}
+    thinking = "\n".join(
+        str(getattr(b, "thinking", "")) for b in content if getattr(b, "type", None) == "thinking"
+    )
+    if thinking:
+        entry["thinking"] = thinking
+    if uses:
+        entry["tool_calls"] = [
+            {
+                "id": b.id,
+                "function": {"name": b.name, "arguments": json.dumps(b.input, default=str)},
+            }
+            for b in uses
+        ]
+    return entry
+
+
 class ClaudeAgent:
     def __init__(
         self,
@@ -116,6 +139,10 @@ class ClaudeAgent:
         toolbox.task_id = task_id
         run = AgentRun(None, False, 0, 0, 0, "max_turns", 0, model=self.model)
         messages: list[dict[str, Any]] = [{"role": "user", "content": task_question}]
+        run.transcript = [
+            {"role": "system", "content": system_prompt(self.system_extra)},
+            {"role": "user", "content": task_question},
+        ]
         q0 = toolbox.queries
         # a bare stand-in toolbox (tests) without tool_defs gets the default tools
         tools = toolbox.tool_defs() if hasattr(toolbox, "tool_defs") else TOOLS
@@ -143,13 +170,24 @@ class ClaudeAgent:
                     break
                 messages.append({"role": "assistant", "content": resp.content})
                 uses = [b for b in resp.content if getattr(b, "type", None) == "tool_use"]
+                run.transcript.append(_assistant_entry(resp.content, uses))
                 if not uses:
                     run.stop = "error"
                     run.error = f"ended turn without tool call (stop_reason={resp.stop_reason})"
                     break
                 results = []
                 for b in uses:
-                    results.append(self._handle(b, toolbox, run))
+                    out = self._handle(b, toolbox, run)
+                    results.append(out)
+                    run.transcript.append(
+                        {
+                            "role": "tool",
+                            "name": b.name,
+                            "tool_call_id": b.id,
+                            "content": out["content"],
+                            "is_error": bool(out.get("is_error")),
+                        }
+                    )
                 messages.append({"role": "user", "content": results})
                 if run.submitted:
                     run.stop = "submitted"

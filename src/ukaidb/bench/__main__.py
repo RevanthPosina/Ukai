@@ -44,6 +44,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--max-wall-ms", type=int, default=120_000, help="per-query wall limit")
     p.add_argument("--tasks", default=None, help="tasks.json override")
     p.add_argument("--attempts", type=int, default=1, help="parallel attempts per task")
+    p.add_argument(
+        "--save-transcripts",
+        action="store_true",
+        help="write per-seed transcripts.jsonl (autopsy generic JSONL: messages + passed)",
+    )
 
     p = sub.add_parser("estimate", help="print a cost estimate; makes no API calls")
     p.add_argument("--agent", choices=["claude", "ollama"], default="claude")
@@ -271,6 +276,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         row_cap=row_cap,
         max_wall_ms=a.max_wall_ms,
         attempts=a.attempts,
+        save_transcripts=a.save_transcripts,
         extra_meta={"split": a.split, "db": a.db, "max_usd": a.max_usd if meter else None},
     )
     print(f"run dir: {run_dir}")

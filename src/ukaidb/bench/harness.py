@@ -4,8 +4,9 @@ line), D (B + derivation) and M (D + the metric tool + one extra system-prompt l
 report metrics from the query logs.
 
 Layout: <out>/<run_id>/meta.json and <out>/<run_id>/<cond>/seed<k>/{query_log.jsonl,
-results/, records.jsonl, seed.json, metric_queries.json}. Everything the report needs is
-read back from disk.
+results/, records.jsonl, seed.json, metric_queries.json[, transcripts.jsonl]}. Everything the
+report needs is read back from disk. transcripts.jsonl (opt-in, --save-transcripts) holds one
+row per attempt in autopsy's generic JSONL import shape; the report never reads it.
 """
 
 from __future__ import annotations
@@ -173,18 +174,24 @@ def run_seed(
     scorecard: bool = False,
     system_extra: str | None = None,
     metric_defs: MetricDefs | None = None,
+    save_transcripts: bool = False,
+    check: CheckFn | None = None,
 ) -> list[TaskRecord]:
     """Run all tasks for one seed on one shared engine with `workers` threads. Each task runs
-    `attempts` times concurrently (parallel attempts on the same task share the engine)."""
+    `attempts` times concurrently (parallel attempts on the same task share the engine).
+    With `save_transcripts`, also write transcripts.jsonl, grading each attempt with `check`
+    (default: the bench checker)."""
     order = [(t, i) for t in tasks for i in range(attempts)]
     random.Random(seed).shuffle(order)  # same order for A and B at a given seed
     records: list[TaskRecord] = []
     metric_ids: list[str] = []
+    transcripts: list[dict] = []
     mu = threading.Lock()
 
     def work(pair: tuple[dict, int]) -> None:
         task, attempt = pair
         tb: ToolBox | None = None
+        r: Any = None
         agent_id = f"{condition}-s{seed}-{task['id']}" + (f"-a{attempt}" if attempts > 1 else "")
         if meter is not None and meter.exceeded:
             rec = TaskRecord(
@@ -255,10 +262,17 @@ def run_seed(
                 )
             finally:
                 engine.close_session(session)
+        row = (
+            transcript_row(rec, task, r, check or default_check)
+            if save_transcripts and not rec.skipped
+            else None
+        )
         with mu:
             records.append(rec)
             if tb is not None:
                 metric_ids.extend(tb.metric_query_ids)
+            if row is not None:
+                transcripts.append(row)
 
     t0 = time.perf_counter()
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
@@ -269,10 +283,54 @@ def run_seed(
         for r in sorted(records, key=lambda r: (r.task_id, r.attempt)):
             f.write(json.dumps(asdict(r), default=str) + "\n")
     (seed_dir / "metric_queries.json").write_text(json.dumps(sorted(metric_ids)))
+    if save_transcripts:
+        with open(seed_dir / "transcripts.jsonl", "w") as f:
+            for row in sorted(transcripts, key=lambda t: t["id"]):
+                f.write(json.dumps(row, default=str) + "\n")
     (seed_dir / "seed.json").write_text(
         json.dumps({"wall_s": wall, "tasks": len(tasks), "attempts": attempts})
     )
     return records
+
+
+def transcript_row(rec: TaskRecord, task: dict, run: Any, check: CheckFn) -> dict[str, Any]:
+    """One attempt in autopsy's generic JSONL import shape: messages + task_id + passed.
+    `passed` is None (and outcome empty) when the checker cannot grade the task."""
+    passed: bool | None
+    if not rec.submitted:
+        passed, why = False, rec.error or f"not submitted ({rec.stop})"
+    else:
+        try:
+            v = check(task, rec.answer)
+            passed, why = bool(v.correct), str(v.reason)
+        except Exception as e:  # e.g. a --tasks override with no ground truth
+            passed, why = None, f"checker error: {type(e).__name__}: {e}"
+    model = getattr(run, "model", None) if run is not None else None
+    cost = _llm_cost(model, rec.input_tokens, rec.output_tokens) if model else None
+    return {
+        "id": rec.agent_id,
+        "task_id": rec.task_id,
+        "model": model or ("scripted" if getattr(run, "simulated", False) else "unknown"),
+        "agent": f"ukaidb-bench:{rec.condition}",
+        "passed": passed,
+        "outcome": "" if passed is None else ("pass" if passed else "fail"),
+        "grader_evidence": why,
+        "duration_ms": int(rec.wall_s * 1000),
+        "tokens_in": rec.input_tokens,
+        "tokens_out": rec.output_tokens,
+        "cost_usd": cost or 0.0,
+        "metadata": {
+            "condition": rec.condition,
+            "seed": rec.seed,
+            "attempt": rec.attempt,
+            "stop": rec.stop,
+            "queries": rec.queries,
+            "turns": rec.turns,
+            "answer": rec.answer,
+            "simulated": bool(getattr(run, "simulated", False)),
+        },
+        "messages": list(getattr(run, "transcript", None) or []),
+    }
 
 
 def run_benchmark(
@@ -293,9 +351,12 @@ def run_benchmark(
     extra_meta: dict | None = None,
     attempts: int = 1,
     metric_defs: MetricDefs | None = None,
+    save_transcripts: bool = False,
+    check: CheckFn | None = None,
 ) -> Path:
-    """`metric_defs` overrides the definitions for conditions with metrics=True; by default
-    bench/metrics.json is loaded against each such condition's own engine."""
+    """`save_transcripts` writes per-seed transcripts.jsonl graded with `check` (default: the
+    bench checker). `metric_defs` overrides the definitions for conditions with metrics=True;
+    by default bench/metrics.json is loaded against each such condition's own engine."""
     conditions = list(conditions)
     unknown = [c for c in conditions if c not in CONDITIONS]
     if unknown:
@@ -318,6 +379,7 @@ def run_benchmark(
         "scorecard_shown": {c: CONDITIONS[c].scorecard for c in conditions},
         "derive": {c: CONDITIONS[c].derive for c in conditions},
         "metrics_shown": {c: CONDITIONS[c].metrics for c in conditions},
+        "transcripts": save_transcripts,
         "created": time.time(),
         **(extra_meta or {}),
     }
@@ -348,6 +410,8 @@ def run_benchmark(
                     scorecard=spec.scorecard,
                     system_extra=spec.system_extra,
                     metric_defs=defs,
+                    save_transcripts=save_transcripts,
+                    check=check,
                 )
             finally:
                 engine.close()

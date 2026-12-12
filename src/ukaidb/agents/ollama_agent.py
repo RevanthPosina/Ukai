@@ -163,6 +163,7 @@ class OllamaAgent:
         except Exception as e:  # connection/HTTP errors end this run, not the benchmark
             run.stop, run.error = "error", f"{type(e).__name__}: {e}"
         run.queries = toolbox.queries - q0
+        run.transcript = [_transcript_entry(m) for m in messages]
         return run
 
     @staticmethod
@@ -183,3 +184,11 @@ class OllamaAgent:
         else:
             text, _ = toolbox.execute_tool(name, args)
         return {"role": "tool", "tool_name": name, "content": text}
+
+
+def _transcript_entry(m: dict[str, Any]) -> dict[str, Any]:
+    """Ollama messages are already OpenAI-style; tool messages carry `tool_name`."""
+    out = {k: v for k, v in m.items() if k != "tool_name"}
+    if "tool_name" in m:
+        out["name"] = m["tool_name"]
+    return out
