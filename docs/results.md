@@ -512,6 +512,10 @@ Per trap, correct over submitted: T1 4/4, T2 3/4, T3 4/4, T4 2/2, T5 0/3, T6 1/3
 
 So a guard fired on the submitted SQL of 5 of the 8 wrong answers. The wrong answers that read `amount` were partly caused by the lean description ("Line amount."), which is exactly the T8 trap.
 
-**Pre-registered go/no-go: GO.** The rule is "continue only if lean-D dev trap accuracy ≤ 85%". The result is 60% as reported, and still 80% in the best case for D. The guards stay frozen: no false alarm on correct SQL was found in this analysis.
+**Pre-registered go/no-go: GO.** The rule is "continue only if lean-D dev trap accuracy ≤ 85%". The result is 60% as reported, and still 80% in the best case for D. **Guards on correct answers.** Of 27 correct attempts, a guard fired on the last query of 3:
+- **Two are true warnings that didn't change the answer.** `deprecated_column` fired twice on queries that read `amount` but didn't compute the answer from it: one selected it in a CTE, the other was an exploratory `amount/net_amount` comparison.
+- **One is a false alarm on correct SQL.** `fanout` fired on a diagnostic column, `sum(CASE WHEN <orders/stores condition> THEN 1 ELSE 0 END)` at line grain, which counts lines on purpose.
+
+The guards are **not** changed: tuning them on dev data would leak into the held-out comparison, and the false-alarm rate is a reported metric. Caveat for this analysis: "last query" is a proxy for "the query the answer came from".
 
 Project LLM spend after this run: about $3.90 of the $5 cap.
