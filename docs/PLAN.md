@@ -60,6 +60,10 @@ Build a Python control layer over DuckDB first, prove each idea with numbers, th
 
 Phases 3 and 5-9 have their own plans in `docs/phaseN_plan.md`. Phase 10 ([phase10_plan.md](phase10_plan.md), proposed 2026-12-12) tests a repositioning as an *Agent Data Access Runtime*: semantic guards against a declared catalog, measured on a commerce warehouse with planted traps.
 
+**Next phases (proposed 2026-12-12):**
+- Phase 11 ([phase11_plan.md](phase11_plan.md)): the semantic layer and auditable answers. In build.
+- Phase 12 ([phase12_plan.md](phase12_plan.md)): fixable binding errors and per-trap fixture replay. Lineage-scoped invalidation is parked.
+
 **Phase 10: closed 2026-12-12.** The pre-registered decision rule was **not met**: held-out trap accuracy rose by +14.6 points against a +15 bar. Details and commands are in `docs/results.md`.
 - **Full catalog (with SQL-pitfall warnings):** D solved 50/50 dev attempts with every trap avoided, a ceiling. Documentation that warns against specific SQL mistakes is enough for 8 tables. G was not run.
 - **Lean catalog (business definitions only, added after the ceiling and declared as such):**
