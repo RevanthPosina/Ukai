@@ -467,7 +467,9 @@ def explain_answer(
     ann = _annotation(log_row)
     req = ann.get("request") or {}
     qid = log_row.get("query_id")
-    out = [f"Answer {qid}: governed metrics from model {ann.get('model')} ({model.name} now)."]
+    logged = ann.get("model")
+    now = "" if logged == model.name else f"; checked against model {model.name}"
+    out = [f"Answer {qid}: governed metrics from model {logged}{now}."]
     for m in req.get("metrics", []):
         d = model.metrics.get(m)
         out.append(f"Metric {m}: " + (d["description"] if d else "(no longer in the model)"))
