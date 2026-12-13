@@ -147,11 +147,20 @@ Reproduce the free studies (taxi and hits data instructions are printed):
 uv run python -m ukaidb.bench reproduce
 ```
 
-## Next
+## Semantic layer and auditable answers (Phase 11: built, not yet measured with agents)
 
-These are planned, not built:
-- **A multi-table semantic layer** as the main way agents query: entities, grain-safe measures, fiscal and local-time dimensions, currency and history rules declared once. Agents ask for metrics and get back the answer, the compiled SQL and a receipt. Guards remain the fallback for raw SQL.
-- **Answers you can audit:** every answer pinned to a data snapshot, with a tool that explains a number to a human.
+Agents can ask for governed metrics instead of writing SQL:
+
+```json
+{"metrics": ["net_sales"], "group_by": ["customer_segment"], "filters": [{"dimension": "business_year", "op": "=", "value": 2024}]}
+```
+
+- **The rules are written once and reviewed:** currency conversion, store-local business days, the fiscal calendar, refunds summed per line, and the segment valid at order time are all compiled in.
+- **Requests that would double-count are refused,** such as shipping fees grouped by product category.
+- **Every answer comes with a receipt,** and `ukai explain-answer <query_id>` explains it in plain words. The explanation is checked against the current model and flags the answer as stale if the data has changed since.
+- **Offline result:** the layer's answers equal the reference SQL on all 25 commerce tasks it can express, on both the synthetic and the Contoso data. 7 tasks are deliberately left out of the model, to test the fallback to raw SQL.
+
+Next ([phase12_plan.md](docs/phase12_plan.md)): binding errors an agent can fix in one turn, and replaying agent SQL against per-trap fixtures to tell answers that are correct from answers that are right by luck.
 
 ## Limits
 
