@@ -211,6 +211,7 @@ class AgentEngine:
         *,
         idempotency_key: str | None = None,
         task_id: str | None = None,
+        annotation: dict | None = None,
     ) -> QueryResult:
         qid = uuid.uuid4().hex
         c = _Call(
@@ -231,6 +232,9 @@ class AgentEngine:
                 "sql": sql,
                 "params": _params_json(params),
                 "cacheable": False,
+                "annotation": json.dumps(annotation, sort_keys=True)
+                if annotation is not None
+                else None,
             },
         )
         with self._mu:

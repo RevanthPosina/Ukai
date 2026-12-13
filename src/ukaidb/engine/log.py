@@ -51,6 +51,7 @@ LOG_SCHEMA = pa.schema(
         ("scorecard", pa.string()),  # JSON, Phase 3
         ("checks", pa.string()),  # JSON list of guard checks, Phase 10; null = guards off
         ("guard_ms", pa.float64()),  # time spent in the guards; null = guards off
+        ("annotation", pa.string()),  # JSON dict from run(annotation=), Phase 11; null otherwise
     ]
 )
 

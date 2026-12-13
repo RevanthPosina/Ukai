@@ -84,6 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("event_id")
     p = sub.add_parser("why", parents=[prov], help="which events invalidated a query's answer")
     p.add_argument("query_id")
+    p = sub.add_parser(
+        "explain-answer",
+        parents=[prov],
+        help="plain-language explanation of a semantic answer, checked against the model",
+    )
+    p.add_argument("query_id")
+    p.add_argument("--model", required=True, metavar="PATH", help="semantic model JSON")
     p = sub.add_parser("events", parents=[prov], help="show the write-event log")
     p.add_argument("--tail", type=int, default=20, metavar="N")
     p = sub.add_parser("graph", help="provenance graph tools")
@@ -241,6 +248,36 @@ def _state_dir(args: argparse.Namespace) -> Path:
     if args.state:
         return Path(args.state)
     return Path(args.lake) / "state" if args.lake else Path(_name.STATE_DIR_DEFAULT)
+
+
+def _cmd_explain_answer(args) -> int:
+    """Explain a semantic answer from its query-log row. Exit 1 on an unknown id, a row that
+    was not a semantic query, or an unreadable model."""
+    from ukaidb.engine.provenance import Provenance
+    from ukaidb.engine.semantic import SemanticModel, explain_answer
+
+    def fail(code: str, msg: str, hint: str | None = None) -> int:
+        if args.json:
+            print(_dump({"error": {"code": code, "message": msg, "hint": hint}}))
+        else:
+            print(f"error: {msg}" + (f" (hint: {hint})" if hint else ""), file=sys.stderr)
+        return 1
+
+    try:
+        model = SemanticModel.load(args.model)
+    except (OSError, ValueError) as e:
+        return fail("bad_model", f"cannot load model {args.model}: {e}")
+    g = Provenance.from_state_dir(_state_dir(args))
+    try:
+        row = g.query_row(args.query_id)
+    except KeyError:
+        return fail("unknown_id", f"unknown query id {args.query_id}")
+    try:
+        text = explain_answer(model, row, provenance=g)
+    except UkaiError as e:
+        return fail(e.code, e.message, e.hint)
+    print(_dump({"query_id": args.query_id, "explanation": text}) if args.json else text)
+    return 0
 
 
 def _cmd_prov(args) -> int:
@@ -442,6 +479,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd in ("lineage", "impact", "why", "events", "graph"):
             return _cmd_prov(args)
+        if args.cmd == "explain-answer":
+            return _cmd_explain_answer(args)
         if args.cmd == "stats":
             return _cmd_stats(args)
         if args.cmd in ("mcp", "lake", "demo"):

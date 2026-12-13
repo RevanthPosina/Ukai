@@ -14,6 +14,7 @@ from ukaidb.agents.ollama_agent import OllamaAgent
 from ukaidb.agents.scripted_agent import ScriptedAgent
 from ukaidb.bench import harness
 from ukaidb.engine.guards import Catalog
+from ukaidb.engine.semantic import SemanticModel
 
 DEFAULT_DB = "data/real.duckdb"
 DEFAULT_OUT = "data/runs"
@@ -55,6 +56,13 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="governed catalog JSON (e.g. src/ukaidb/bench/commerce_catalog.json); shown in "
         "get_schema for every condition and enforced as guards in condition G",
+    )
+    p.add_argument(
+        "--semantic",
+        default=None,
+        metavar="PATH",
+        help="semantic model JSON (e.g. src/ukaidb/bench/commerce_semantic.json); required by "
+        "condition L, which offers the query_metrics and explain_answer tools",
     )
 
     p = sub.add_parser("estimate", help="print a cost estimate; makes no API calls")
@@ -285,23 +293,29 @@ def cmd_run(a: argparse.Namespace) -> int:
         attempts=a.attempts,
         save_transcripts=a.save_transcripts,
         catalog=Catalog.load(a.catalog) if a.catalog else None,
+        semantic=SemanticModel.load(a.semantic) if a.semantic else None,
         extra_meta={
             "split": a.split,
             "db": a.db,
             "max_usd": a.max_usd if meter else None,
             "catalog_path": a.catalog,
+            "semantic_path": a.semantic,
         },
     )
     print(f"run dir: {run_dir}")
-    print(harness.format_report(harness.build_report(run_dir, tasks)))
+    text = harness.format_report(harness.build_report(run_dir, tasks))
+    (Path(run_dir) / "report.md").write_text(text + "\n")
+    print(text)
     return 0
 
 
 def cmd_report(a: argparse.Namespace) -> int:
     tasks = harness.load_tasks(a.tasks)
     report = harness.build_report(a.run, tasks)
-    print(harness.format_report(report))
-    print(f"\nwrote {Path(a.run) / 'report.json'}")
+    text = harness.format_report(report)
+    (Path(a.run) / "report.md").write_text(text + "\n")
+    print(text)
+    print(f"\nwrote {Path(a.run) / 'report.json'} and {Path(a.run) / 'report.md'}")
     return 0
 
 
