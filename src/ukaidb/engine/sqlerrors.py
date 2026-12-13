@@ -124,6 +124,13 @@ def _tables_in_sql(sql: str, tables: list[str]) -> list[str]:
     return [t for t in tables if t.lower() in words]
 
 
+def _stray_quote(sql: str) -> bool:
+    """A trailing " with an odd number of double quotes: the most common agent SQL error seen in
+    the Phase 10/11 transcripts (27 of 39 run_query errors)."""
+    t = sql.rstrip().rstrip(";").rstrip()
+    return t.endswith('"') and t.count('"') % 2 == 1
+
+
 def classify(
     message: str,
     sql: str,
@@ -143,7 +150,11 @@ def classify(
         kind, name = "unknown_column", m.group(1)
     elif m := _TABLE_MISSING.search(msg):
         kind, name = "unknown_table", m.group(1)
-    elif "syntax error" in msg.lower() or msg.startswith("Parser Error"):
+    elif (
+        "syntax error" in msg.lower()
+        or msg.startswith("Parser Error")
+        or "unterminated quoted" in msg.lower()
+    ):
         kind = "syntax"
     elif any(t in msg for t in _TYPE_MARKERS):
         kind = "type_error"
@@ -185,6 +196,11 @@ def classify(
             hint = f'Column "{name}" is ambiguous; qualify it as {" or ".join(alts)}.'
         else:
             hint = f'Column "{name}" is ambiguous; qualify it with its table alias.'
+    elif kind == "syntax" and "unterminated quoted identifier" in msg and _stray_quote(sql):
+        hint = (
+            'The SQL ends with a stray double quote ("), probably left over from quoting; '
+            'remove the trailing " and resend.'
+        )
     elif kind == "syntax":
         pos = _SYNTAX_POS.search(msg)
         hint = (

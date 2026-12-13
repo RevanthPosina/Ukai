@@ -172,7 +172,10 @@ Agents can ask for governed metrics instead of writing SQL:
 
 Every trap attempt used `query_metrics`. Every control question outside the model was answered with raw SQL. The layer was designed to cover these trap questions, so this shows that agents adopt it and that it works; it doesn't show accuracy on questions the model wasn't built for.
 
-Next ([phase12_plan.md](docs/phase12_plan.md)): binding errors an agent can fix in one turn, and replaying agent SQL against per-trap fixtures to tell answers that are correct from answers that are right by luck.
+**Right for the right reasons (Phase 12, offline):** each answer's query was replayed on 5 generated datasets where every trap fires.
+- L: 66/66 held-out attempts correct.
+- Raw SQL: D had 2 and G 4 answers that were right only by luck on the real data, mostly time-zone conversions that happened not to matter.
+- SQL errors now come back with structured details and specific hints. The most common agent error was a stray trailing `"`, at 27 of 39.
 
 ## Limits
 

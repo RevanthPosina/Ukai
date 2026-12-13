@@ -62,7 +62,11 @@ Phases 3 and 5-9 have their own plans in `docs/phaseN_plan.md`. Phase 10 ([phase
 
 **Next phases (proposed 2026-12-12):**
 - Phase 11 ([phase11_plan.md](phase11_plan.md)): the semantic layer and auditable answers. In build.
-- Phase 12 ([phase12_plan.md](phase12_plan.md)): fixable binding errors and per-trap fixture replay. Lineage-scoped invalidation is parked.
+- Phase 11: **closed 2026-12-12, decision rule passed.** Held-out trap accuracy: L 48/48 vs D 77.1% and G 91.7% (a cross-run comparison, 1 seed).
+- Phase 12 ([phase12_plan.md](phase12_plan.md)): **done 2026-12-12** (offline, $0).
+  - 12A: structured SQL errors with specific hints. The most common agent error turned out to be a stray trailing `"` (27 of 39).
+  - 12B: fixture replay. Graded "right for the right reasons", L is 66/66 correct, while D has 2 and G 4 answers that were right by luck, mostly time-zone conversion mistakes.
+  - Lineage-scoped invalidation is parked.
 
 **Phase 10: closed 2026-12-12.** The pre-registered decision rule was **not met**: held-out trap accuracy rose by +14.6 points against a +15 bar. Details and commands are in `docs/results.md`.
 - **Full catalog (with SQL-pitfall warnings):** D solved 50/50 dev attempts with every trap avoided, a ceiling. Documentation that warns against specific SQL mistakes is enough for 8 tables. G was not run.

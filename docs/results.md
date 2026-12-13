@@ -617,3 +617,21 @@ Command (per run dir): `uv run python -m ukaidb.bench.fixture_replay data/runs/<
 - The time-zone mistake is the one the Phase 10 isolation rule hid: no order within 14 hours of a month boundary in the real data.
 
 **Correction during this analysis:** the first re-grade used "the agent's last successful query" as the answer source. It graded 44/66 of the semantic-layer attempts "lucky", because agents often finish with a check query. The rule was corrected (see `docs/DECISIONS.md`, Phase 12 contracts) before these numbers were recorded.
+
+## Phase 12A measurement: SQL errors in saved agent transcripts (2026-12-12): offline, $0, REAL saved transcripts
+
+Scope: all 287 attempts in the four Phase 10/11 run dirs above (D, G and L; full and lean catalogs). Each `run_query` call that returned `sql_error` was re-run through the Phase 12A classifier against `data/commerce.duckdb`. The script is a scratch analysis, so its counts are given here.
+
+| error class (new classifier) | count |
+|---|---|
+| syntax | 32, of which **27** are a stray trailing `"` ("unterminated quoted identifier") |
+| ambiguous_column | 5 |
+| type_error | 1 |
+| unknown_column | 1 |
+| unknown_table | 0 |
+| **total** | **39 (0.14 per attempt)** |
+
+**Reading:**
+- **Binding errors are rare for Haiku on this schema** (6 of 287 attempts), so the planned "turns lost to binding errors" before/after comparison has too few cases to measure. For the one unknown-column error, the new suggestions didn't include the name the agent used next.
+- **The dominant agent SQL error is a stray trailing double quote,** an artifact of passing SQL inside a JSON argument. Before 12A it got the generic hint "Fix the SQL syntax." It now gets a specific hint (added after this analysis; see `docs/DECISIONS.md`).
+- Whether that hint saves turns in live runs isn't measured; that would need a paid run.

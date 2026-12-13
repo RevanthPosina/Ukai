@@ -120,3 +120,9 @@ def test_hint_labels_deprecated_suggestions(engine):
     finally:
         engine.guards = None
     assert "order_lines.amount (deprecated; use order_lines.net_amount)" in e.hint
+
+
+def test_stray_trailing_quote_gets_a_specific_hint(engine):
+    e = _err(engine, "SELECT count(*) FROM orders WHERE status <> 'cancelled'\"")
+    assert e.details["kind"] == "syntax"
+    assert "stray double quote" in e.hint
