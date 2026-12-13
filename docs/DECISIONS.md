@@ -218,7 +218,28 @@ Plan: `docs/phase10_plan.md`. Acceptance tests: `tests/test_commerce.py`, `tests
     - `stores`: store_key, country, tz (IANA name). PK store_key.
     - `products`: product_key, category, brand. PK product_key.
     - `fiscal_calendar`: cal_date (DATE), fiscal_year, fiscal_quarter, fiscal_month. FY starts 1 July and is named by its end year, so FY2025 = 2024-07-01..2025-06-30.
-  - order_ts lies in [2023-07-01, 2025-07-01) UTC. For Contoso, dates are remapped into this window.
+  - order_ts lies in [2023-07-01, 2025-07-01) UTC. For Contoso, dates are **not** remapped: orders are filtered to this window and keep their real dates. Only the time of day is synthesized, because Contoso's `DT` is always midnight.
+- **Contoso base mapping** (2026-12-12; data: `parquet-100k.7z`, sha256 `ded28dd7d3de15aee2bcaa1c0153d73929ddb7c1a25d0692f15283e171f63af5`, extracted to `data/raw/contoso/parquet/`). Facts checked by the lead:
+  - Contoso prices are in USD.
+  - `currencyexchange` (Date, FromCurrency, ToCurrency, Exchange) is daily from 2016 to 2026 for USD, EUR, CAD, GBP and AUD.
+  - `sales.ExchangeRate` equals `currencyexchange(USD→CurrencyCode)` on the order date.
+  - Orders run from 2016-05 to 2025-12, about 33k of them inside our window.
+  - Store countries are AU, CA, DE, FR, GB, IT, NL, US, plus `--`/Online.
+- **The mapping:**
+  - `orders` comes from orders.parquet: OrderKey→order_key, CustomerKey, StoreKey, CurrencyCode, and the DT date plus a synthesized time.
+  - `order_lines` comes from orderrows.parquet: RowNumber→line_number, ProductKey, Quantity. Local amounts use the rate r = USD→local on the order date: unit_price = UnitPrice·r, gross_amount = Quantity·UnitPrice·r, net_amount = Quantity·NetPrice·r.
+  - `currency_rates` comes from currencyexchange (c→USD) for every day 2023-06-30..2025-07-01.
+  - `customers`: customer_key, name = GivenName + ' ' + Surname, country = Country.
+  - `products`: product_key, category = CategoryName, brand = Brand.
+  - `stores`: store_key, country = CountryName, tz from a fixed country map (Online → UTC).
+  - status, shipping_fee, amount, refunds, customer_history and fiscal_calendar come from the seeded overlay, as for the synthetic base.
+  - `n_orders` with a base keeps the first n orders by order_key inside the window; `None` keeps all of them.
+- **Shared vocabulary:** the synthetic base uses Contoso's category names, the same 5 currencies and Contoso's store country names, so every task is valid and live on both bases.
+- **Prepare and truth:**
+  - `python -m ukaidb.bench.commerce --base data/raw/contoso/parquet --db data/commerce.duckdb` calls `prepare(db_path, base, seed=42, n_orders=None, truth_path=TRUTH_PATH)`.
+  - That loads the tables through the engine and writes `bench/commerce_truth.json` as `{"data_hash", "seed", "answers": {task_id: truth}}`.
+  - `data_hash` is the sha256 over the sorted base parquet files' bytes plus the seed. It is exposed as `data_hash(base, seed)`; for the synthetic base it hashes the generator parameters. Module constant `TRUTH_PATH` = bench/commerce_truth.json.
+  - `checker._ground_truth()` merges the answers from `ground_truth.json` and `commerce_truth.json`, when the latter exists, so the bench's default check grades commerce tasks.
   - No order_ts falls within 14 hours of a UTC calendar-month boundary. That way month, quarter and year windows are the same in UTC and in store-local time, and only day-level (T7) questions depend on the timezone. This is a measurement design choice that isolates T7, recorded here as one.
   - Trap isolation: only T2 tasks need refunds; the other trap tasks ask for figures before refunds (for example, net sales). Required filters (T1) and currency conversion (T4) are background requirements of every money task, and both have guards.
   - At least 3 currencies, including USD. Cancelled share is 4-15%. Every refund_amount is > 0, and a line's total refunds are ≤ its net_amount.

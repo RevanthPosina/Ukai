@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import re
 from collections import Counter, defaultdict
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -38,6 +39,27 @@ GIVEAWAYS = {
     "T7": ["utc", "time zone", "timezone", "local time"],
     "T8": ["deprecated"],
 }
+CONTOSO_CATEGORIES = {
+    "Audio",
+    "TV and Video",
+    "Computers",
+    "Cameras and camcorders",
+    "Cell phones",
+    "Music, Movies and Audio Books",
+    "Games and Toys",
+    "Home Appliances",
+}
+CONTOSO_COUNTRIES = {
+    "Australia",
+    "Canada",
+    "Germany",
+    "France",
+    "United Kingdom",
+    "Italy",
+    "Netherlands",
+    "United States",
+    "Online",
+}
 COLUMNS = {
     "orders": [
         "order_key",
@@ -68,8 +90,24 @@ COLUMNS = {
 }
 
 
+CONTOSO = Path("data/raw/contoso/parquet")
+
+
+@pytest.fixture(
+    scope="module",
+    params=["synthetic", pytest.param("contoso", marks=pytest.mark.real_data)],
+)
+def source(request):
+    if request.param == "contoso" and not (CONTOSO / "orders.parquet").exists():
+        pytest.skip("Contoso parquet not extracted to data/raw/contoso/parquet")
+    return request.param
+
+
 @pytest.fixture(scope="module")
-def tables():
+def tables(source):
+    """Every invariant, live-trap and recompute test runs on both bases."""
+    if source == "contoso":
+        return commerce.generate(seed=42, n_orders=None, base=CONTOSO)
     return commerce.generate(seed=42, n_orders=N_ORDERS)
 
 
@@ -103,18 +141,35 @@ def answer(engine, task, sql):
 # ---------- overlay ----------
 
 
-def test_tables_and_columns(tables):
+def test_tables_and_columns(tables, source):
     assert set(tables) == set(COLUMNS)
     for name, cols in COLUMNS.items():
         assert tables[name].column_names == cols, name
-    assert tables["orders"].num_rows == N_ORDERS
+    if source == "synthetic":
+        assert tables["orders"].num_rows == N_ORDERS
+    else:
+        assert tables["orders"].num_rows > 20_000  # every Contoso order in the window
 
 
-def test_deterministic(tables):
+def test_deterministic():
+    one = commerce.generate(seed=42, n_orders=N_ORDERS)
     again = commerce.generate(seed=42, n_orders=N_ORDERS)
-    assert all(again[n].equals(tables[n]) for n in tables)
+    assert all(again[n].equals(one[n]) for n in one)
     other = commerce.generate(seed=7, n_orders=N_ORDERS)
-    assert not other["orders"].equals(tables["orders"])
+    assert not other["orders"].equals(one["orders"])
+
+
+def test_synthetic_uses_contoso_vocabulary():
+    t = commerce.generate(seed=42, n_orders=N_ORDERS)
+    assert set(t["orders"].column("currency_code").to_pylist()) <= {
+        "USD",
+        "EUR",
+        "CAD",
+        "GBP",
+        "AUD",
+    }
+    assert set(t["products"].column("category").to_pylist()) <= CONTOSO_CATEGORIES
+    assert set(t["stores"].column("country").to_pylist()) <= CONTOSO_COUNTRIES
 
 
 def test_primary_keys_unique(tables):
@@ -252,14 +307,14 @@ def test_fiscal_calendar_starts_july(tables):
 
 def test_stores_have_iana_timezones(tables):
     tz = set(tables["stores"].column("tz").to_pylist())
-    assert len(tz) >= 2 and all("/" in z for z in tz)
+    assert len(tz) >= 2 and all("/" in z or z == "UTC" for z in tz)  # Online -> UTC
 
 
-def test_load_goes_through_engine(engine):
+def test_load_goes_through_engine(engine, tables):
     s = engine.session("x")
     n = engine.run(s, "SELECT count(*) FROM orders").table.column(0)[0].as_py()
     engine.close_session(s)
-    assert n == N_ORDERS
+    assert n == tables["orders"].num_rows
 
 
 # ---------- tasks ----------
