@@ -396,3 +396,25 @@ Plan: `docs/phase12_plan.md`. Tests: `tests/test_bind_errors.py`, `tests/test_fi
     - `final_sql` stays as it was, for reference.
   - `regrade_run(run_dir, tasks_path=commerce.TASKS_PATH) -> dict`: for every `<cond>/seed*/transcripts.jsonl` under the run dir, it grades each row whose `passed` is not None and returns `{cond: {"correct": n, "lucky": n, "wrong": n, "unreplayable": n}}` plus `"rows"` (one entry per attempt: `id`, `condition`, `task_id`, `grade`). It writes the same thing to `<run_dir>/regrade.json`.
   - CLI: `python -m ukaidb.bench.fixture_replay RUN_DIR [--tasks PATH]` prints a per-condition table and writes `regrade.json`.
+
+
+## Semantic layer over MCP and the commerce demo (2026-12-12)
+
+Tests: `tests/test_mcp_semantic.py`.
+
+- **`UkaiTools(engine, agent_id, semantic: SemanticModel | None = None, catalog: Catalog | None = None)`:** each reader ToolBox gets `semantic` and `catalog`. When `catalog` is given, `engine.guards` is set to it, so `run_query` results carry guard `checks`.
+- **New tool methods:**
+  - `query_metrics(metrics, group_by=None, filters=None, order_by=None, limit=None, pool_id=None)` returns `{"status": "ok", "result": render_tool_result(<the ToolBox query_metrics payload: rows, sql, receipt>), "query_id": qid}`.
+  - `explain_answer(query_id)` returns `{"status": "ok", "explanation": text}`, for this agent's own query ids only. Any other id is refused exactly like an unknown one.
+  - Without a model, both return a structured error (`bad_semantic_request`, hint: start the server with `--semantic`).
+- **`TOOL_NAMES`** stays the 12 base tools. `SEMANTIC_TOOL_NAMES = ("query_metrics", "explain_answer")`.
+- **`build_server(engine, agent_id="mcp", semantic=None, catalog=None)`** registers the base tools, plus the semantic tools when `semantic` is given. In that case the server instructions say to prefer `query_metrics` for business metrics and to use `run_query` for anything the model doesn't cover. `serve_stdio` takes the same keywords.
+- **CLI:** `ukai mcp` takes exactly one of `--lake ROOT` or `--db FILE` (a plain DuckDB file; pool tools then return whatever structured errors the backend gives), plus optional `--semantic PATH` and `--catalog PATH`. With `--db`, `--state` defaults to `<FILE>.state/`.
+- **Demo:** `ukai demo-commerce [--db FILE] [--pace X]`. Without `--db` it builds a synthetic commerce database (`commerce.prepare(..., base=None, n_orders=3000)`) in a temporary directory and labels the run **SIMULATED data**. It makes no LLM calls and doesn't write to a `--db` it is given (the engine's state goes to a temporary directory). It uses `commerce_catalog_lean.json` and `commerce_semantic.json`.
+  - **Acts**, each printed with `Out` from `server/demo.py`; every number comes from engine results:
+    1. **The trap:** for C-T5-1 (net sales by segment), the task's naive SQL and its reference SQL run side by side and give different numbers, and the guard checks on the naive SQL are printed.
+    2. **Governed metric:** the same question as a `query_metrics` request. The result equals the reference, and the printed request and receipt summary include `query_id` and `model_hash`.
+    3. **Refusal:** `shipping_revenue` grouped by `product_category` is refused, and the error code and hint are printed.
+    4. **Line filter:** shipping revenue in 2024 on orders with at least one Computers item, with the receipt note ("at least one line").
+    5. **Audit:** `explain_answer` for act 2's query id, which includes "Verified".
+  - It exits 0, or 1 when `--db` is missing or broken.
