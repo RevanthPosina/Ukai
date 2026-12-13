@@ -318,3 +318,45 @@ Plan: `docs/phase10_plan.md`. Acceptance tests: `tests/test_commerce.py`, `tests
   - Guards keep a per-catalog memo by SQL string, capped at 4,096 entries. The cold median `guard_ms` is 0.9 ms on the commerce SQL.
   - Lead probe: correct USING, comma-join, NOT IN, filtered-CTE and EXISTS variants are silent; a fan-out join and a missing status filter fire.
   - The plan's query-level precision proxy is replaced by these two attempt-level rates. Answer→query attribution isn't recorded, so query-level precision can't be computed honestly.
+
+
+## Phase 11 contracts (semantic layer and auditable answers, 2026-12-12)
+
+Plan: `docs/phase11_plan.md`. Tests: `tests/test_semantic.py`.
+
+- **Model** (`bench/commerce_semantic.json`): `name`, `version`, `description`, `bases`, `dimensions`, `metrics`.
+  - `bases.order` and `bases.line`: each has `sql`, `key` and `description`. The line base has `parent: "order"`, and its SQL refers to the CTE `order_base`.
+  - Each dimension: `base`, `expr` (over that base's columns), `type` (`date`, `int` or `string`), `description`.
+  - Each metric: `base`, `agg` (`sum`, `avg` or `count`), `expr` (`*` allowed only for `count`), optional `filter` (a predicate over base columns), `description`.
+  - The model is trusted (lead-written and reviewed). Request values are not.
+- **`engine/semantic.py`:**
+  - `SemanticModel.from_dict` and `.load(path)` validate the model. `.hash` is 16 hex chars of sha256 over the canonical JSON. `.describe()` gives agent-facing text listing every metric and dimension with its description and grain, and the grain rules.
+  - **Request:** `{"metrics": [...], "group_by": [...], "filters": [{"dimension", "op", "value"}], "order_by": [...], "limit": int}`. Only `metrics` is required.
+    - Ops: `=`, `<>`, `<`, `<=`, `>`, `>=`, `in` (a non-empty list) and `between` (a list of exactly 2, inclusive).
+    - Values are checked against the dimension's type: `date` takes an ISO `YYYY-MM-DD` string, `int` an int (not a bool), `string` a str. They are rendered as SQL literals, with strings quoted and `'` doubled, so a value can never inject SQL.
+    - `order_by` names must be in the output. The default order is the group_by columns, ascending. `limit` must be a positive int.
+  - **`compile(model, request) -> Compiled(sql, grain, notes)`** is pure and deterministic.
+    - The SQL is `WITH order_base AS (...), line_base AS (...) SELECT <dims AS name>, <agg(expr) FILTER (WHERE filter) AS name> FROM <grain>_base WHERE ... [GROUP BY ...] ORDER BY ... [LIMIT n]`. The output columns are the group_by dimensions in request order, then the metrics in request order.
+    - Mixed metric grains raise an error, as does an order-grain metric grouped by a line-grain dimension.
+    - Filters on line-grain dimensions with an order-grain metric compile to `order_key IN (SELECT order_key FROM line_base WHERE <all such filters>)`, and add a note: "Filter on <dims> applied as: orders with at least one line where ...".
+    - Errors are `UkaiError("bad_semantic_request", message, hint=...)` (a new code, not retryable). A bad request never reaches the engine or its log.
+  - **`query(engine, session, model, request, task_id=None) -> SemanticResult(table, result, sql, receipt)`** runs the compiled SQL with `engine.run(session, sql, task_id=..., annotation={"kind": "semantic", "model": name, "model_hash", "request": <normalized request>})`. That is exactly one log row per call.
+  - **Receipt:** `query_id`, `model_hash`, `request`, `metrics` (name, description), `dimensions` (name, description; group_by first, then dimensions used only in filters), `filters_text` (one human-readable line per filter), `notes`, `sql`, `snapshot_ids`, `outcome`, `row_count`.
+  - **`explain_answer(model, log_row, provenance=None) -> str`:** plain-language text built from a query-log row. It includes the metric and dimension descriptions, the filters in words, the notes, when it ran, the outcome and rows, and the snapshot ids.
+    - It recompiles the logged request. If the SQL matches the logged SQL it says "Verified: the SQL matches model <hash>"; if not, it says the model has changed since. If the log row has no semantic annotation, it raises `UkaiError("bad_semantic_request", ...)`.
+    - When a `Provenance` is given and `why_invalidated(query_id)` is non-empty, it says the answer is stale and names the events.
+- **Engine:**
+  - `run(..., annotation: dict | None = None)`: the dict is stored as JSON in a new `LOG_SCHEMA` column `annotation` (string, null when not given). Nothing else changes: cache, idempotency, guards and safety behave as before.
+  - A cache hit still writes its own row, with its own annotation.
+- **ToolBox** (`semantic: SemanticModel | None = None`):
+  - When it is set, `tool_defs()` adds `query_metrics` (arguments as in the request) and `explain_answer` (`query_id`), and `schema()` adds `"semantic_model": model.describe()`.
+  - The `query_metrics` output is the usual payload plus `query_id`, `sql` and `receipt`. It never carries guard `checks`, because the SQL is governed.
+  - `explain_answer` accepts only this toolbox's own query ids. Any other id is refused like an unknown one.
+  - Successful `query_metrics` calls count in `queries`, go into `receipt()["query_ids"]`, and their ids are also kept in `semantic_query_ids`.
+- **Harness:**
+  - `ConditionSpec.semantic: bool`. `CONDITIONS["L"]` = D plus guards plus semantic.
+  - `run_benchmark(semantic=SemanticModel | None)` raises a `ValueError` mentioning "semantic" if a selected condition needs it and it is missing.
+  - The meta gains `semantic` (per condition) and `semantic_hash`.
+  - Report rows: `semantic_adoption_pct` (attempts with at least one successful `query_metrics` call) and `semantic_only_pct` (attempts that used `query_metrics` and no `run_query`).
+  - The bench CLI gets `--semantic PATH`.
+- **CLI:** `ukai explain-answer QUERY_ID --state DIR --model PATH` (the same `--state` convention as the other subcommands) prints `explain_answer` for that log row and exits with 1 on an unknown id or a non-semantic row.
