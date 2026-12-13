@@ -1,10 +1,10 @@
-# UkaiDB
+# Ukai
 
-**An analytics runtime for AI agents that answer questions about your data.** Agents now do much of the querying humans used to do, and they make different mistakes: they don't know what "net revenue" means at your company, they join tables in ways that silently double-count, and they explore by firing many near-duplicate queries. UkaiDB sits between the agents and the warehouse to make their answers **correct, explainable and bounded in cost**.
+**An analytics runtime for AI agents that answer questions about your data.** Agents now do much of the querying humans used to do, and they make different mistakes: they don't know what "net revenue" means at your company, they join tables in ways that silently double-count, and they explore by firing many near-duplicate queries. Ukai sits between the agents and the warehouse to make their answers **correct, explainable and bounded in cost**.
 
 It runs on an embedded columnar engine (DuckDB, with DuckLake for snapshots) and exposes everything over MCP, so Claude or any MCP client can use it directly.
 
-The name comes from *ukai*, Japanese cormorant fishing: trained birds on a leash fetch exactly what is needed. Agents are the cormorants, and UkaiDB is the leash.
+The name comes from *ukai*, Japanese cormorant fishing: trained birds on a leash fetch exactly what is needed. Agents are the cormorants, and Ukai is the leash.
 
 ## At a glance
 
@@ -13,7 +13,7 @@ Every number below comes from [docs/results.md](docs/results.md), which gives th
 | question | result |
 |---|---|
 | Do agents fall into business-logic traps? | With only business definitions, agents avoided the planted traps on **77%** of held-out attempts (D). |
-| Do UkaiDB's guards help? | **77.1% → 91.7%** trap accuracy (+14.6 points) with the same docs, **12% fewer** input tokens, **0.39 ms** median per check. This was short of the **+15** bar fixed before the run, and it is reported as not met. |
+| Do Ukai's guards help? | **77.1% → 91.7%** trap accuracy (+14.6 points) with the same docs, **12% fewer** input tokens, **0.39 ms** median per check. This was short of the **+15** bar fixed before the run, and it is reported as not met. |
 | Does a semantic layer fix it? | **Yes, on the questions it covers:** agents using governed metrics got **48/48** trap attempts right, against 77.1% writing their own SQL, with **16% fewer** input tokens. All 18 control attempts outside the model fell back to raw SQL correctly. This passed its pre-registered rule; it is one seed and compared with an earlier run. |
 | Is it just a docs problem? | Partly. With docs that also warn against each SQL pitfall, agents solved **50/50** dev attempts with no guards at all. |
 | Does reuse cut warehouse work? | **−57%** rows scanned per attempt (cache + derivation), with accuracy unchanged. |
@@ -23,7 +23,7 @@ Every number below comes from [docs/results.md](docs/results.md), which gives th
 
 A human analyst writes a few careful queries and knows the business. An agent writes many quick ones and knows only what it is told. Agent clients need:
 
-| need | what UkaiDB does |
+| need | what Ukai does |
 |---|---|
 | **Know the business meaning** | A governed catalog (definitions, keys, grain, history tables, currencies, deprecated columns) and **semantic guards**: static checks on every query's SQL that warn about a missing required filter, fan-out from a join, mixed currencies, or a deprecated column. |
 | **Explain every answer** | A provenance graph over the query log and write events answers where a number came from, and what made it stale (`ukai lineage`, `ukai impact`, `ukai why`, the `explain_result` tool). Every `run()` writes exactly one log row. |
@@ -180,13 +180,13 @@ uv run ukai demo-commerce --db data/commerce.duckdb
 Use it from Claude Code as an MCP server, with governed metrics (`query_metrics`, `explain_answer`), guard warnings on raw SQL, and the 12 base tools:
 
 ```bash
-claude mcp add ukai -- uv --directory /path/to/UkaiDB run ukai mcp --db data/commerce.duckdb --semantic src/ukaidb/bench/commerce_semantic.json --catalog src/ukaidb/bench/commerce_catalog_lean.json
+claude mcp add ukai -- uv --directory /path/to/ukai run ukai mcp --db data/commerce.duckdb --semantic src/ukaidb/bench/commerce_semantic.json --catalog src/ukaidb/bench/commerce_catalog_lean.json
 ```
 
 Or over a DuckLake, with pools:
 
 ```bash
-claude mcp add ukai -- uv --directory /path/to/UkaiDB run ukai mcp --lake data/lake
+claude mcp add ukai -- uv --directory /path/to/ukai run ukai mcp --lake data/lake
 ```
 
 Reproduce the free studies (taxi and hits data instructions are printed):

@@ -1,4 +1,4 @@
-# UkaiDB: Agent-Native Analytical Database Plan
+# Ukai: plan
 
 ## Build plan v2 (current, supersedes the milestones below)
 
@@ -94,7 +94,7 @@ Phases 3 and 5-9 have their own plans in `docs/phaseN_plan.md`. Phase 10 ([phase
 
 ### Design decisions and gaps (added Nov 17)
 
-**Name: UkaiDB.** After ukai, Japanese cormorant fishing, where trained birds on a leash fetch exactly what the fisherman needs. Agents are the cormorants, budgets are the neck ring and cord, the scorecard is the fire-basket light, and branches are called pools (`ukai pool create`). CLI is `ukai`, Python package `ukaidb`. The name signals control and efficiency, not raw speed; speed claims come from benchmarks. The POC file keeps its old name, `agentdb_poc.py`.
+**Name: UkaiDB, renamed Ukai on 2026-12-13** (it is a runtime over DuckDB, not a database; the package stays `ukaidb`). After ukai, Japanese cormorant fishing, where trained birds on a leash fetch exactly what the fisherman needs. Agents are the cormorants, budgets are the neck ring and cord, the scorecard is the fire-basket light, and branches are called pools (`ukai pool create`). CLI is `ukai`, Python package `ukaidb`. The name signals control and efficiency, not raw speed; speed claims come from benchmarks. The POC file keeps its old name, `agentdb_poc.py`.
 
 **Foundation: columnar, not Postgres.** Build on DuckDB now and DataFusion later, over Parquet then Iceberg. Databricks Lakebase is Postgres (Neon lineage), so staying analytical keeps us off their turf. Borrow these Postgres ideas, not its engine:
 

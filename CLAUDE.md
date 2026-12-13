@@ -1,4 +1,6 @@
-# UkaiDB
+# Ukai
+
+Product name Ukai (not a database: a runtime over DuckDB); Python package stays `ukaidb`.
 
 Agent-aware control layer over an embedded columnar engine (DuckDB now; DataFusion later).
 CLI `ukai`, package `ukaidb` (names only in `src/ukaidb/_name.py`). Branches are "pools".

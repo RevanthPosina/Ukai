@@ -418,3 +418,9 @@ Tests: `tests/test_mcp_semantic.py`.
     4. **Line filter:** shipping revenue in 2024 on orders with at least one Computers item, with the receipt note ("at least one line").
     5. **Audit:** `explain_answer` for act 2's query id, which includes "Verified".
   - It exits 0, or 1 when `--db` is missing or broken.
+
+## Name: Ukai (2026-12-13)
+
+- The product is called **Ukai**, not UkaiDB. It has no storage engine or executor of its own; DuckDB/DuckLake do that work, so "DB" overclaimed.
+- The CLI stays `ukai`. The Python package stays `ukaidb`: renaming it touches about 100 files, and an unmerged branch touches many of them.
+- `docs/history/` and earlier dated entries keep the old name, since they record what was true then.
