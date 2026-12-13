@@ -57,6 +57,7 @@ from ukaidb.engine.provenance import Provenance as ProvenanceGraph
 from ukaidb.engine.safety import check_safe
 from ukaidb.engine.scorecard import TableRowCounts, build_scorecard, lint
 from ukaidb.engine.session import AgentQuota, Budget, Role, Session
+from ukaidb.engine.sqlerrors import classify as classify_sql_error
 from ukaidb.engine.stats import query_stats as compute_query_stats
 from ukaidb.engine.types import Fingerprint, Provenance, QueryResult
 
@@ -243,6 +244,7 @@ class AgentEngine:
             res = self._pipeline(c)
         except UkaiError as e:
             e.query_id = qid
+            self._explain_sql_error(session, sql, e)
             self._log_error(c, e)
             raise
         except Exception as e:
@@ -260,6 +262,21 @@ class AgentEngine:
         self._guard(c, res)
         self.log.append(c.row)
         return res
+
+    def _explain_sql_error(self, session: Session, sql: str, e: UkaiError) -> None:
+        """Phase 12A: give a sql_error structured details and a specific hint (best effort)."""
+        if e.code != "sql_error" or e.details is not None:
+            return
+        try:
+            dep = self.guards.deprecated if self.guards is not None else None
+            msg, details, hint = classify_sql_error(
+                e.message, sql, self.backend, session.pool_id, deprecated=dep
+            )
+        except Exception:
+            return
+        e.message, e.details = msg, details
+        if hint:
+            e.hint = hint
 
     def _guard(self, c: _Call, res: QueryResult) -> None:
         """Advisory semantic checks (never change rows, outcome or cache keys; never fail)."""

@@ -107,3 +107,16 @@ def test_toolbox_returns_details(engine):
     body = json.loads(text.split("\n", 1)[1])
     assert is_err and body["error"]["details"]["kind"] == "unknown_column"
     assert body["error"]["hint"]
+
+
+def test_hint_labels_deprecated_suggestions(engine):
+    from ukaidb.engine.guards import Catalog
+
+    e0 = _err(engine, "SELECT sum(amount_usd) FROM order_lines")
+    assert "order_lines.amount" in e0.details["suggestions"]  # no catalog: just names
+    engine.guards = Catalog.load(commerce.CATALOG_PATH)
+    try:
+        e = _err(engine, "SELECT sum(amount_usd) FROM order_lines")
+    finally:
+        engine.guards = None
+    assert "order_lines.amount (deprecated; use order_lines.net_amount)" in e.hint

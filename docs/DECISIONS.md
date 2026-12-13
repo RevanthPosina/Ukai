@@ -373,6 +373,7 @@ Plan: `docs/phase12_plan.md`. Tests: `tests/test_bind_errors.py`, `tests/test_fi
     - `suggestions` is at most 5 existing names, closest first (difflib over every table name for `unknown_table`, and over every column of every table for `unknown_column`), each written as `table.column` for columns.
     - `columns` maps each existing table named in the SQL (word match, case-insensitive) to its column list.
   - The `hint` is specific: it names the closest suggestions. For `ambiguous_column` it names the qualified alternatives, and for `syntax` it gives the position text if the backend gave one.
+  - When the engine has a governed catalog (`engine.guards`), a suggested column that the catalog marks as deprecated appears in the hint as `table.col (deprecated; use <replacement>)`, so a hint never steers an agent to a known trap without saying so. Added after review; the T8 trap column `amount` is the closest name to a misspelled `amount_usd`.
   - The `message` never contains the engine's internal `EXPLAIN (FORMAT JSON)` wrapper.
   - The error code stays `sql_error` (retryable). There is still one log row, with `outcome` `error` and `error_code` `sql_error`.
   - A failed bind debits neither the agent's quota nor the session budget.
