@@ -519,3 +519,38 @@ So a guard fired on the submitted SQL of 5 of the 8 wrong answers. The wrong ans
 The guards are **not** changed: tuning them on dev data would leak into the held-out comparison, and the false-alarm rate is a reported metric. Caveat for this analysis: "last query" is a proxy for "the query the answer came from".
 
 Project LLM spend after this run: about $3.90 of the $5 cap.
+
+## Phase 10 held-out run: D vs G on Contoso commerce, lean catalog (2026-12-12): REAL agent, REAL base data with planted traps, 1 seed
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition D,G --split heldout --seeds 1 --attempts 3 --save-transcripts --db data/commerce.duckdb --tasks src/ukaidb/bench/commerce_tasks.json --catalog src/ukaidb/bench/commerce_catalog_lean.json --out data/runs --max-usd 0.45` (run dir `data/runs/20261212-192614-d332`). LLM spend $0.3853, under the cap. All 66 attempts per condition ran and submitted an answer, none skipped. The guards are unchanged since the dev run; the attempt count and budget were amended before the run (`3606d00`).
+
+22 held-out tasks (16 trap tasks, 6 controls) × 3 attempts per condition.
+
+| metric | D | G | pre-registered bar | met? |
+|---|---|---|---|---|
+| trap accuracy | 37/48 = 77.1% | 44/48 = 91.7% | G − D ≥ +15 points | **no (+14.6)** |
+| control accuracy | 18/18 = 100% | 18/18 = 100% | within 2 points | yes |
+| guard ms, median | n/a | 0.39 | ≤ 5 | yes |
+| LLM input tokens / solved task | 66,434 | 58,274 | ≤ +25% | yes (−12%) |
+| queries / attempt | 3.56 | 3.06 | | |
+| LLM cost | $0.209 | $0.176 | | |
+
+**Pre-registered decision: NOT MET.** G improved held-out trap accuracy by 14.6 points, against a bar of 15. That is 7 more correct attempts out of 48, from one seed. The other three criteria were met.
+
+Per trap (D → G): T1 100 → 100, T2 100 → 50, T3 67 → 83, T4 50 → 100, T5 83 → 100, T6 83 → 100, T7 50 → 100, T8 83 → 100.
+
+**G's wrong answers (4).** All are explained in the transcripts:
+- C-T2-2, all 3 attempts. The agent computed both calendar-2024 and fiscal-2024 revenue and submitted the fiscal-year figure, for a question that asks about "2024 sales". No guard fired on the query it submitted, so this is an interpretation choice, not a guard effect. It is reported as is and **not** excluded after the fact.
+- C-T3-3, 1 attempt: a row is missing from the submission.
+
+**Guard warnings.** The guard flagged every one of G's wrong attempts (it fired at least once during each).
+
+The reported false-alarm rate is high: 64.5% of correct G attempts got a warning at some point. Breakdown over the 62 correct attempts:
+- Most of these warnings were on exploratory or profiling queries. They read `amount` (deprecated_column in 30 attempts), sum before filtering on status (required_filter in 16), or mix currencies (currency_mix in 12). The warnings are accurate for those queries, but not for the answer.
+- On the **last** query, 9 of 62 correct attempts (14.5%) were flagged: 8 `fanout` and 1 `deprecated_column`. The fanout ones include intentional line counts at line grain, such as `count(p.product_key)` after joining `order_lines`. These are real false alarms.
+
+**Reading.** With business-definition-only docs, the guards moved trap accuracy from 77% to 92%, with fewer tokens and queries, but just missed the +15-point bar set in advance. Next steps (not run):
+- more seeds or attempts, to tighten the estimate
+- making the fanout check silent on counts of the "one" side (a guard change, which needs a fresh dev/held-out cycle)
+
+Project LLM spend after this run: about $4.29 of the $5 cap.
