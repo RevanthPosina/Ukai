@@ -119,7 +119,7 @@ The engine, agent and bench code use only the Backend protocol, so the engine un
 
 ```bash
 uv sync
-uv run pytest -q                       # 459 tests
+uv run pytest -q                       # 592 tests
 uv run ukai init --synthetic 50000     # small synthetic tables
 uv run ukai run "SELECT city, count(*) FROM trips GROUP BY 1" --json
 ```
@@ -136,7 +136,19 @@ Run an agent on it with the lean catalog and guards. This makes paid API calls; 
 uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition D,G --split heldout --attempts 3 --db data/commerce.duckdb --tasks src/ukaidb/bench/commerce_tasks.json --catalog src/ukaidb/bench/commerce_catalog_lean.json --out data/runs --max-usd 0.45
 ```
 
-Use it from Claude Code as an MCP server:
+See the semantic layer in two minutes. This makes no LLM calls; without `--db` it runs on generated data:
+
+```bash
+uv run ukai demo-commerce --db data/commerce.duckdb
+```
+
+Use it from Claude Code as an MCP server, with governed metrics (`query_metrics`, `explain_answer`), guard warnings on raw SQL, and the 12 base tools:
+
+```bash
+claude mcp add ukai -- uv --directory /path/to/UkaiDB run ukai mcp --db data/commerce.duckdb --semantic src/ukaidb/bench/commerce_semantic.json --catalog src/ukaidb/bench/commerce_catalog_lean.json
+```
+
+Or over a DuckLake, with pools:
 
 ```bash
 claude mcp add ukai -- uv --directory /path/to/UkaiDB run ukai mcp --lake data/lake
