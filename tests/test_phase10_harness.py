@@ -210,3 +210,22 @@ def test_report_rows_none_without_traps(tmp_path):
         "guard_ms_median",
     ):
         assert m[k] is None, k
+
+
+def test_cli_run_passes_catalog(tmp_path, capsys):
+    from ukaidb.bench.__main__ import main
+
+    db = tmp_path / "c.duckdb"
+    commerce.prepare(str(db), base=None, seed=1, n_orders=300, truth_path=tmp_path / "t.json")
+    tasks = [t for t in json.loads(commerce.TASKS_PATH.read_text()) if t["split"] == "dev"][:2]
+    tf = tmp_path / "tasks.json"
+    tf.write_text(json.dumps(tasks))
+    args = ["run", "--agent", "scripted", "--condition", "D,G", "--seeds", "1", "--split", "dev"]
+    args += ["--db", str(db), "--tasks", str(tf), "--out", str(tmp_path / "runs")]
+    args += ["--catalog", str(commerce.CATALOG_PATH)]
+    assert main(args) == 0
+    run_dir = next((tmp_path / "runs").iterdir())
+    meta = json.loads((run_dir / "meta.json").read_text())
+    assert meta["guards"] == {"D": False, "G": True}
+    assert meta["catalog_hash"] == Catalog.load(commerce.CATALOG_PATH).hash
+    assert meta["catalog_path"] == str(commerce.CATALOG_PATH)

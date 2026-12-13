@@ -13,6 +13,7 @@ from ukaidb.agents.claude_agent import PRICES, ClaudeAgent, SpendMeter, default_
 from ukaidb.agents.ollama_agent import OllamaAgent
 from ukaidb.agents.scripted_agent import ScriptedAgent
 from ukaidb.bench import harness
+from ukaidb.engine.guards import Catalog
 
 DEFAULT_DB = "data/real.duckdb"
 DEFAULT_OUT = "data/runs"
@@ -48,6 +49,12 @@ def _parser() -> argparse.ArgumentParser:
         "--save-transcripts",
         action="store_true",
         help="write per-seed transcripts.jsonl (autopsy generic JSONL: messages + passed)",
+    )
+    p.add_argument(
+        "--catalog",
+        default=None,
+        help="governed catalog JSON (e.g. src/ukaidb/bench/commerce_catalog.json); shown in "
+        "get_schema for every condition and enforced as guards in condition G",
     )
 
     p = sub.add_parser("estimate", help="print a cost estimate; makes no API calls")
@@ -277,7 +284,13 @@ def cmd_run(a: argparse.Namespace) -> int:
         max_wall_ms=a.max_wall_ms,
         attempts=a.attempts,
         save_transcripts=a.save_transcripts,
-        extra_meta={"split": a.split, "db": a.db, "max_usd": a.max_usd if meter else None},
+        catalog=Catalog.load(a.catalog) if a.catalog else None,
+        extra_meta={
+            "split": a.split,
+            "db": a.db,
+            "max_usd": a.max_usd if meter else None,
+            "catalog_path": a.catalog,
+        },
     )
     print(f"run dir: {run_dir}")
     print(harness.format_report(harness.build_report(run_dir, tasks)))
