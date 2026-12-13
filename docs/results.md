@@ -483,3 +483,35 @@ Data: Contoso V2 `parquet-100k` (33,644 real orders from Jul 2023 to Jun 2025), 
 - **Why:** the catalog's definitions don't just say what a business term means. They also warn against each SQL pitfall in words, for example "never sum [shipping_fee] after joining order_lines", "sum the refunds per line first" and "the column amount is deprecated". That is the documentation equivalent of the taxi tasks spelling their definitions out in the question.
 - **Consequence for the pre-registered rule:** with D at 100%, condition G can't gain the required 15 points on this catalog. The held-out D vs G run was **not** started.
 - Project LLM spend after this run: about $3.78 of the $5 cap.
+
+## Phase 10 dev run: condition D on Contoso commerce, lean catalog (2026-12-12): REAL agent, REAL base data with planted traps, 1 seed
+
+This condition was added after the full-catalog run hit its ceiling (see the addendum in `docs/phase10_plan.md`, committed in `fdb4766` before this run).
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition D --split dev --seeds 1 --attempts 5 --save-transcripts --db data/commerce.duckdb --tasks src/ukaidb/bench/commerce_tasks.json --catalog src/ukaidb/bench/commerce_catalog_lean.json --out data/runs --max-usd 0.12` (run dir `data/runs/20261212-192054-4d25`). LLM spend was $0.1234; the cap is checked between agent calls, so the last call went slightly over.
+
+**The budget cap cut this run short.** Of 50 planned attempts, 11 never started, and 4 started but were stopped by the cap before submitting. The harness reports the 4 stopped attempts as failures; the 11 never-started ones are excluded. The never-started attempts fall on the later tasks (T4-T7 and the second control).
+
+| | value |
+|---|---|
+| trap accuracy, as reported (budget stops counted as wrong) | 18/30 = 60% |
+| trap accuracy, submitted answers only | 18/26 = 69% |
+| trap accuracy, best case (every unrun or stopped trap attempt counted as correct) | 32/40 = 80% |
+| control accuracy | 9/9 = 100% |
+| queries per attempt | 3.56 (1.58 with the full catalog) |
+| LLM input tokens per solved task | 95,310 (69,474 with the full catalog) |
+
+Per trap, correct over submitted: T1 4/4, T2 3/4, T3 4/4, T4 2/2, T5 0/3, T6 1/3, T7 1/2, T8 3/4.
+
+**Wrong submitted answers (8).** Error analysis from `transcripts.jsonl`, with the guards run offline against the lean catalog's rules on each attempt's last query:
+- T5 (segment at order time), 3 wrong: 0/3 correct. In 2 of them a guard fired on the final SQL (`deprecated_column` in one, `fanout` in the other).
+- T6 (fiscal year), 2 wrong. On one of them `deprecated_column` fired on the final SQL.
+- T7 (store-local day), 1 wrong; `deprecated_column` fired on the final SQL.
+- T8 (deprecated `amount`), 1 wrong; `deprecated_column` fired on the final SQL.
+- T2 (refund fan-out), 1 wrong, off by 0.17%. No guard fired on the final SQL.
+
+So a guard fired on the submitted SQL of 5 of the 8 wrong answers. The wrong answers that read `amount` were partly caused by the lean description ("Line amount."), which is exactly the T8 trap.
+
+**Pre-registered go/no-go: GO.** The rule is "continue only if lean-D dev trap accuracy ≤ 85%". The result is 60% as reported, and still 80% in the best case for D. The guards stay frozen: no false alarm on correct SQL was found in this analysis.
+
+Project LLM spend after this run: about $3.90 of the $5 cap.
