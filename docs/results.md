@@ -554,3 +554,34 @@ The reported false-alarm rate is high: 64.5% of correct G attempts got a warning
 - making the fanout check silent on counts of the "one" side (a guard change, which needs a fresh dev/held-out cycle)
 
 Project LLM spend after this run: about $4.29 of the $5 cap.
+
+## Phase 11 held-out run: condition L (semantic layer) on Contoso commerce, lean catalog (2026-12-12): REAL agent, REAL base data with planted traps, 1 seed
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition L --split heldout --seeds 1 --attempts 3 --save-transcripts --db data/commerce.duckdb --tasks src/ukaidb/bench/commerce_tasks.json --catalog src/ukaidb/bench/commerce_catalog_lean.json --semantic src/ukaidb/bench/commerce_semantic.json --out data/runs --max-usd 0.25` (run dir `data/runs/20261212-201856-0fcc`). LLM spend: $0.1455. All 66 attempts ran; none were skipped.
+
+The rule was pre-registered in `docs/phase11_plan.md` (commit `3521ba3`) before the run. **This is a cross-run comparison:** D and G come from the held-out lean run `20261212-192614-d332`, with the same tasks, model, catalog and attempts, run earlier the same day.
+
+| metric | D | G | L | L's bar | met? |
+|---|---|---|---|---|---|
+| trap accuracy | 37/48 = 77.1% | 44/48 = 91.7% | **48/48 = 100%** | ≥ 92.1% | yes |
+| control accuracy | 18/18 | 18/18 | **18/18** | 18/18 | yes |
+| LLM input tokens / solved task | 66,434 | 58,274 | **56,091** | ≤ 83,043 | yes (−16% vs D) |
+| LLM output tokens / solved task | 5,698 | 5,150 | 2,013 | | |
+| LLM turns / solved task | 15.2 | 13.9 | 10.6 | | |
+| queries / attempt | 3.56 | 3.06 | 1.59 | | |
+| LLM cost | $0.209 | $0.176 | $0.146 | | |
+
+**Pre-registered decision: PASSED.** Every trap was answered correctly in every attempt (T1-T8 all 100%).
+
+**How agents used the layer** (from `transcripts.jsonl`):
+- **Adoption:** 72.7% of all attempts used `query_metrics`. That is all 48 trap attempts (100%) and none of the 18 control attempts.
+- **Controls:** all used raw SQL and all were correct. This includes the one control the model covers (C-N-8, order counts by status), which agents answered with raw SQL.
+- **Where answers came from:** 13 trap attempts submitted straight from `query_metrics`. In 35, the agent ran raw SQL after its last `query_metrics` call, mostly to sanity-check (status counts, rate coverage). In 30 of those 35 the submitted answer equals the `query_metrics` rows exactly. Every one of the 48 was graded correct.
+- The guard false-alarm rate (30.3% of correct attempts warned) comes from those raw verification queries. `query_metrics` output never carries guard checks.
+
+**Caveats:**
+- One seed, one model, and a cross-run comparison.
+- The model covers every trap task by design, and the 24 expressible tasks were checked offline against the reference SQL before the run. So this measures whether agents *adopt* a governed layer when it fits the question, and whether they fall back correctly when it doesn't. It doesn't measure accuracy on questions the model was not built for.
+- The model's `describe()` text (definitions plus grain rules) is part of what L shows the agent.
+
+Project LLM spend after this run: about $4.43 of the $5 cap.
