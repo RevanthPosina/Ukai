@@ -462,3 +462,24 @@ M = D + a `metric` tool compiled from `src/ukaidb/bench/metrics.json` + one prom
   - D's two T12 failures were the same copy errors. So this is mostly model transcription noise, which 1 seed can't separate from the condition. The rule is applied as written anyway.
 - **Cost of the tool:** its definition is 2,621 characters, which explains most of the +23-26% in input tokens per solved task.
 - Project LLM spend after these runs: about $3.68 of the $5 cap.
+
+## Phase 10 dev run: condition D on Contoso commerce, full catalog (2026-12-12): REAL agent, REAL base data with planted traps, 1 seed
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition D --split dev --seeds 1 --attempts 5 --save-transcripts --db data/commerce.duckdb --tasks src/ukaidb/bench/commerce_tasks.json --catalog src/ukaidb/bench/commerce_catalog.json --out data/runs --max-usd 0.15` (run dir `data/runs/20261212-182148-736e`). The estimator said $0.27; actual LLM spend was $0.0956.
+
+Data: Contoso V2 `parquet-100k` (33,644 real orders from Jul 2023 to Jun 2025), with the Phase 10 trap overlay. Built by `python -m ukaidb.bench.commerce --base data/raw/contoso/parquet --db data/commerce.duckdb`. Dev split = 8 trap tasks (one each, T1-T8) + 2 controls, 5 attempts each.
+
+| metric | D |
+|---|---|
+| attempt success (all tasks) | 50/50 (100%) |
+| trap-task accuracy, every trap T1-T8 | 100% |
+| control accuracy | 100% |
+| queries / attempt | 1.58 |
+| LLM turns / solved task | 17.4 |
+| LLM input tokens / solved task | 69,474 |
+
+- **Ceiling.** With the full catalog in `get_schema` (7,102 characters), Haiku avoided every planted trap in every attempt.
+- **The transcripts confirm it is real, not loose grading.** The final SQL of the trap attempts applies the status filter, USD conversion, store-local dates and (where relevant) the as-of segment join and the fiscal calendar, as the reference does.
+- **Why:** the catalog's definitions don't just say what a business term means. They also warn against each SQL pitfall in words, for example "never sum [shipping_fee] after joining order_lines", "sum the refunds per line first" and "the column amount is deprecated". That is the documentation equivalent of the taxi tasks spelling their definitions out in the question.
+- **Consequence for the pre-registered rule:** with D at 100%, condition G can't gain the required 15 points on this catalog. The held-out D vs G run was **not** started.
+- Project LLM spend after this run: about $3.78 of the $5 cap.
