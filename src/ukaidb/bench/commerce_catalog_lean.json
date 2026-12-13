@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "reporting_timezone": "America/New_York",
+  "fiscal_year_start_month": 7,
+  "definitions": {
+    "business_day": "The day an order counts towards is its date in the local time zone of the store that took it.",
+    "currency": "Money amounts are stored in the currency of the order. Figures reported in US dollars are converted at the exchange rate of the order's currency on the UTC date the order was placed.",
+    "customer_segment": "Customers move between segments over time. Revenue is attributed to the segment the customer was in when the order was placed.",
+    "fiscal_year": "The fiscal year starts on 1 July and is named by the calendar year in which it ends; fiscal quarters are three months long.",
+    "gross_sales": "List price times quantity of the items sold on orders that were not cancelled, in US dollars.",
+    "net_revenue": "What customers paid for items on orders that were not cancelled, after discounts and after refunds, in US dollars.",
+    "net_sales": "What customers paid for items on orders that were not cancelled, after discounts and before refunds, in US dollars.",
+    "shipping_revenue": "Shipping fees charged on orders that were not cancelled, in US dollars."
+  },
+  "tables": {
+    "orders": {
+      "description": "Customer orders.",
+      "grain": "one row per order",
+      "primary_key": [
+        "order_key"
+      ],
+      "columns": {
+        "order_key": "Order identifier.",
+        "customer_key": "Customer who placed the order.",
+        "store_key": "Store that took the order.",
+        "order_ts": "When the order was placed (UTC).",
+        "status": "Order status: placed, shipped or cancelled.",
+        "currency_code": "Currency of the order: USD, EUR, GBP, CAD or AUD.",
+        "shipping_fee": "Shipping fee for the order."
+      }
+    },
+    "order_lines": {
+      "description": "Items on orders.",
+      "grain": "one row per order line",
+      "primary_key": [
+        "order_key",
+        "line_number"
+      ],
+      "columns": {
+        "order_key": "Order the line belongs to.",
+        "line_number": "Line number within the order.",
+        "product_key": "Product sold.",
+        "quantity": "Units sold.",
+        "unit_price": "List price per unit.",
+        "gross_amount": "Quantity times list price.",
+        "net_amount": "Line amount after discounts.",
+        "amount": "Line amount."
+      }
+    },
+    "refunds": {
+      "description": "Refunds issued to customers.",
+      "grain": "one row per refund",
+      "primary_key": [
+        "refund_key"
+      ],
+      "columns": {
+        "refund_key": "Refund identifier.",
+        "order_key": "Refunded order.",
+        "line_number": "Refunded line.",
+        "refund_amount": "Amount refunded.",
+        "refund_ts": "When the refund was issued (UTC)."
+      }
+    },
+    "currency_rates": {
+      "description": "Daily exchange rates.",
+      "grain": "one row per currency per day",
+      "primary_key": [
+        "currency_code",
+        "rate_date"
+      ],
+      "columns": {
+        "currency_code": "Currency.",
+        "rate_date": "Day of the rate.",
+        "rate_to_usd": "US dollars per unit of the currency."
+      }
+    },
+    "customers": {
+      "description": "Customers.",
+      "grain": "one row per customer",
+      "primary_key": [
+        "customer_key"
+      ],
+      "columns": {
+        "customer_key": "Customer identifier.",
+        "name": "Customer name.",
+        "country": "Country of residence (two-letter code)."
+      }
+    },
+    "customer_history": {
+      "description": "Customer segment history.",
+      "grain": "one row per customer per segment interval",
+      "primary_key": [
+        "customer_key",
+        "valid_from"
+      ],
+      "columns": {
+        "customer_key": "Customer.",
+        "segment": "Segment: Standard, Silver or Gold.",
+        "valid_from": "Start of the period (UTC).",
+        "valid_to": "End of the period (UTC); empty for the current segment."
+      }
+    },
+    "stores": {
+      "description": "Stores.",
+      "grain": "one row per store",
+      "primary_key": [
+        "store_key"
+      ],
+      "columns": {
+        "store_key": "Store identifier.",
+        "country": "Country name of the store (Online for the web store).",
+        "tz": "Time zone of the store."
+      }
+    },
+    "products": {
+      "description": "Products.",
+      "grain": "one row per product",
+      "primary_key": [
+        "product_key"
+      ],
+      "columns": {
+        "product_key": "Product identifier.",
+        "category": "Product category.",
+        "brand": "Brand."
+      }
+    },
+    "fiscal_calendar": {
+      "description": "Fiscal calendar.",
+      "grain": "one row per calendar day",
+      "primary_key": [
+        "cal_date"
+      ],
+      "columns": {
+        "cal_date": "Calendar day.",
+        "fiscal_year": "Fiscal year.",
+        "fiscal_quarter": "Fiscal quarter (1-4).",
+        "fiscal_month": "Fiscal month (1-12)."
+      }
+    }
+  },
+  "scd": {
+    "customer_history": {
+      "key": [
+        "customer_key"
+      ],
+      "valid_from": "valid_from",
+      "valid_to": "valid_to"
+    }
+  },
+  "required_filters": [
+    {
+      "column": "orders.status",
+      "measures": [
+        "order_lines.net_amount",
+        "order_lines.gross_amount",
+        "orders.shipping_fee"
+      ],
+      "description": "Revenue, sales and shipping measures exclude cancelled orders: filter orders.status <> 'cancelled'."
+    }
+  ],
+  "money": {
+    "columns": [
+      "order_lines.net_amount",
+      "order_lines.gross_amount",
+      "orders.shipping_fee",
+      "refunds.refund_amount"
+    ],
+    "currency_column": "orders.currency_code",
+    "rates_table": "currency_rates"
+  },
+  "deprecated": {
+    "order_lines.amount": "order_lines.net_amount"
+  },
+  "docs_mode": "lean"
+}

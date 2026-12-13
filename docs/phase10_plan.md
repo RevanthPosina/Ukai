@@ -166,3 +166,24 @@ The catalog text is identical in both, so the comparison is "same knowledge, plu
 | Paid dev run (gated) → error analysis → freeze → paid held-out run (gated) → results.md | Lead | Opus (analysis), Haiku agents (workload) |
 
 Builder briefs are self-contained: the files to touch, the contract excerpt, and the red tests to make pass. Replies stay under 15 lines.
+
+## Addendum (2026-12-12, after the dev run): lean-docs condition
+
+**This condition was added after seeing the result it responds to, and the write-up must say so.** The full-catalog dev run (`docs/results.md`) hit a ceiling: D solved 50/50, with every trap avoided. The full catalog's definitions don't only say what business terms mean; they also warn against each SQL pitfall ("never sum shipping_fee after joining order_lines", "sum the refunds per line first", "amount is deprecated"). Most real catalogs stop at business definitions, so the full-catalog setting is an upper bound on documentation quality, not the typical case.
+
+**Lean catalog** (`src/ukaidb/bench/commerce_catalog_lean.json`, `docs_mode: "lean"`):
+- Business definitions only: what net revenue, net sales, gross sales and shipping revenue mean; the business day; currency conversion at the UTC order date; segment at order time; the fiscal year. Every task stays answerable.
+- Neutral table and column descriptions, with grain and primary key (as in dbt docs).
+- No SQL technique and no pitfall warnings. No deprecation notice: `amount` is "Line amount.", like a stale legacy column.
+- `describe()` omits the history, required-filter, money and deprecation sections in lean mode.
+- The machine rules (keys, SCD, required filters, money, deprecated) are **identical** to the full catalog's, so the guards behave the same. D and G see the same lean text.
+
+**Pre-registered rule (fixed before any lean run):**
+1. **Dev, paid, gated:** D with the lean catalog, dev split, 5 attempts, `--max-usd 0.12`.
+   - **Go/no-go:** continue only if lean-D trap-task accuracy on dev is **≤ 85%**. That's the minimum headroom for G to show +15 points. Otherwise stop and record a second ceiling.
+2. **Freeze.** The guards stay as committed. After the lean dev run they may change only to fix a false alarm on SQL that is correct, and any such change is recorded in results.md with its commit, before step 3.
+3. **Held-out, paid, gated:** `--condition D,G --split heldout --attempts 5 --catalog <lean> --max-usd 0.35`.
+   - The decision rule is unchanged from "Measurement": at least 15 points more held-out trap accuracy, control accuracy within 2 points, guard ms ≤ 5, LLM tokens per solved task rising by at most 25%.
+4. **Both catalog results are reported:** the full catalog (ceiling) and the lean catalog (whatever happens).
+
+**Errata for the full catalog run:** the full catalog's `orders.currency_code` description lists JPY, which isn't in the data, and `stores.country` says "two-letter code" when it holds country names. It is left unchanged, because it is what the recorded run used. The lean catalog's descriptions are accurate.

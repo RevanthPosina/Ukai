@@ -286,6 +286,11 @@ Plan: `docs/phase10_plan.md`. Acceptance tests: `tests/test_commerce.py`, `tests
   - With guards off, `QueryResult.checks` is None and the log row has `checks=None`.
   - The engine calls the checks as the module attribute `guards.check_sql(sql, catalog)`, so tests can inject a failure.
   - Checks are computed on every outcome (executed, cache_hit, deduped, derived). They never change rows, the outcome or cache keys. Still exactly one log row per `run()`. An exception inside the guards logs `checks="[]"` and never fails the query.
+- **Docs mode** (2026-12-12, lean-docs addendum in phase10_plan.md):
+  - The catalog JSON may set `docs_mode`: `"full"` (the default) or `"lean"`.
+  - In lean mode `describe()` prints only the header, reporting timezone, fiscal year start, definitions, and tables (description, grain, primary key, columns). It omits the history, required-filter, money and deprecation sections.
+  - `docs_mode` doesn't affect `check_sql`. It is part of the canonical JSON, so it changes `hash`.
+  - `bench/commerce_catalog_lean.json` has the same `tables` keys, primary keys, grains, `scd`, `required_filters`, `money` and `deprecated` as `commerce_catalog.json`.
 - **ToolBox.**
   - `ToolBox(..., catalog: Catalog | None = None)`. When catalog is set, `schema()` adds `"catalog": catalog.describe()`.
   - `run_query` output gets a `"checks"` list only when the engine has guards on; otherwise the key is absent, so D's output is unchanged.
