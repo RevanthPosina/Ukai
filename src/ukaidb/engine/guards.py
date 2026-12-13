@@ -44,6 +44,9 @@ class Catalog:
         self.spec: dict[str, Any] = json.loads(text)
         self.hash: str = hashlib.sha256(text.encode()).hexdigest()[:16]
         s = self.spec
+        self.docs_mode: str = s.get("docs_mode", "full")
+        if self.docs_mode not in ("full", "lean"):
+            raise ValueError(f"unknown docs_mode {self.docs_mode!r}; expected 'full' or 'lean'")
         self.tables: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
         for name, t in (s.get("tables") or {}).items():
             cols = frozenset(_lc(c) for c in (t.get("columns") or {}))
@@ -113,6 +116,8 @@ class Catalog:
                 )
                 cols = t.get("columns") or {}
                 out += [f"  - {c}: {cols[c]}" for c in sorted(cols)]
+        if self.docs_mode == "lean":
+            return "\n".join(out)
         scd = s.get("scd") or {}
         if scd:
             out += ["", "History (slowly changing) tables:"]
