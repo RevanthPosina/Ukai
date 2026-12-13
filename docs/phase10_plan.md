@@ -187,3 +187,5 @@ Builder briefs are self-contained: the files to touch, the contract excerpt, and
 4. **Both catalog results are reported:** the full catalog (ceiling) and the lean catalog (whatever happens).
 
 **Errata for the full catalog run:** the full catalog's `orders.currency_code` description lists JPY, which isn't in the data, and `stores.country` says "two-letter code" when it holds country names. It is left unchanged, because it is what the recorded run used. The lean catalog's descriptions are accurate.
+
+**Held-out budget amendment (2026-12-12, before the held-out run).** The lean dev run cost about $0.003 per attempt, so step 3 at 5 attempts would have cost about $0.64. Step 3 therefore runs with `--attempts 3 --max-usd 0.45`. The decision rule itself is unchanged.
