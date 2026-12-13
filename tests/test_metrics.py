@@ -1,6 +1,6 @@
 """Phase 9 acceptance tests: the metrics (semantic) layer and condition M.
 
-Contract: docs/phase9_plan.md and docs/DECISIONS.md "Phase 9 contracts".
+Contract: docs/history/phase9_plan.md and docs/DECISIONS.md "Phase 9 contracts".
 """
 
 from __future__ import annotations

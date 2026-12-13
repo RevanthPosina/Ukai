@@ -123,4 +123,4 @@ The questions rarely share a grain, and within a question, caching had already c
 - DuckDB and DuckLake
 - DDIA (Kleppmann & Riccomini) for the log-as-source-of-truth and MVCC framing
 
-The full list with how each was used is in [RESEARCH.md](RESEARCH.md).
+The full list with how each was used is in [RESEARCH.md](history/RESEARCH.md).

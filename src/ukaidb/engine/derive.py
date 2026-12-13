@@ -5,7 +5,7 @@ DISTINCT), Q's select expressions are a subset of C's (renames and reordering al
 ORDER BY / LIMIT are compatible. The answer is computed by re-projecting C's stored Arrow table
 through SQL run by `Backend.derive` (C registered as `cached`); the engine never imports duckdb.
 
-Measured offline (bench/replay.py) on real agent logs with 0 wrong answers. Q's output column
+Measured offline (bench/legacy/replay.py) on real agent logs with 0 wrong answers. Q's output column
 names come from binding Q (Plan.output_columns); nothing is executed over base tables.
 """
 

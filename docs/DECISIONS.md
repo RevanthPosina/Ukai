@@ -379,7 +379,7 @@ Plan: `docs/phase12_plan.md`. Tests: `tests/test_bind_errors.py`, `tests/test_fi
   - The error code stays `sql_error` (retryable). There is still one log row, with `outcome` `error` and `error_code` `sql_error`.
   - A failed bind debits neither the agent's quota nor the session budget.
   - `ToolBox.run_query` returns the error with its `details` (via `UkaiError.to_dict()`).
-- **12B: fixture replay** (new module `bench/fixture_replay.py`; `bench/replay.py` is the earlier derivation study):
+- **12B: fixture replay** (new module `bench/fixture_replay.py`; `bench/legacy/replay.py` is the earlier derivation study):
   - `FIXTURE_SEEDS = (1, 2, 3, 4, 5)` and `FIXTURE_ORDERS = 2000`. `fixture_tables(seed)` returns `commerce.generate(seed=seed, n_orders=FIXTURE_ORDERS)`, and `fixture_engines()` returns one isolated in-memory `AgentEngine` per seed, loaded with `commerce.load` and cached per process.
   - `replay(task, sql) -> list[CheckResult | None]`: for each fixture, the result of running `sql` is turned into an answer in the same shape the checker expects (the scalar for scalar tasks, otherwise rows). It is graded with `checker.check(task, answer, truth=<reference_sql answer on the same fixture>)`. `None` means the SQL failed on that fixture.
   - `grade(task, sql, real_passed) -> str`:

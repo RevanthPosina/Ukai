@@ -32,9 +32,40 @@ A human analyst writes a few careful queries and knows the business. An agent wr
 | **Isolation** | Private branches ("pools") pinned to a snapshot, with diff, merge, rebase and row-level conflict checks. Creating one writes no data. |
 | **A tool interface, not a SQL prompt** | A 12-tool MCP server, plus `ukai explain`, a dry run that shows what the engine would do with a query without running it. |
 
-This is a learning and portfolio project. It implements and measures ideas from published work rather than claiming new ones; see [docs/RESEARCH.md](docs/RESEARCH.md).
+This is a learning and portfolio project. It implements and measures ideas from published work rather than claiming new ones; see [docs/history/RESEARCH.md](docs/history/RESEARCH.md).
 
 ## Results
+
+### Correctness: a semantic layer with auditable answers (Phases 11–12)
+
+Agents can ask for governed metrics instead of writing SQL:
+
+```json
+{"metrics": ["net_sales"], "group_by": ["customer_segment"], "filters": [{"dimension": "business_year", "op": "=", "value": 2024}]}
+```
+
+- **The rules are written once and reviewed:** currency conversion, store-local business days, the fiscal calendar, refunds summed per line, and the segment valid at order time are all compiled in.
+- **Requests that would double-count are refused,** such as shipping fees grouped by product category.
+- **Every answer comes with a receipt,** and `ukai explain-answer <query_id>` explains it in plain words. The explanation is checked against the current model and flags the answer as stale if the data has changed since.
+- **Offline result:** the layer's answers equal the reference SQL on all 25 commerce tasks it can express, on both the synthetic and the Contoso data. 7 tasks are deliberately left out of the model, to test the fallback to raw SQL.
+
+**With agents** (held-out, Claude Haiku, 1 seed; D and G are from an earlier run on the same tasks):
+
+| | D: raw SQL | G: raw SQL + guards | L: semantic layer |
+|---|---|---|---|
+| trap accuracy | 77.1% | 91.7% | **100%** (48/48) |
+| control accuracy | 100% | 100% | 100% |
+| input tokens per solved task | 66,434 | 58,274 | **56,091** |
+| LLM turns per solved task | 15.2 | 13.9 | **10.6** |
+
+Every trap attempt used `query_metrics`. Every control question outside the model was answered with raw SQL. The layer was designed to cover these trap questions, so this shows that agents adopt it and that it works; it doesn't show accuracy on questions the model wasn't built for.
+
+**Right for the right reasons (Phase 12, offline):** each answer's query was replayed on 5 generated datasets where every trap fires.
+- L: 66/66 held-out attempts correct.
+- Raw SQL: D had 2 and G 4 answers that were right only by luck on the real data, mostly time-zone conversions that happened not to matter.
+- SQL errors now come back with structured details and specific hints. The most common agent error was a stray trailing `"`, at 27 of 39.
+
+Try it with `uv run ukai demo-commerce` (no LLM calls), or connect it to Claude Code with `ukai mcp --semantic` (see Quickstart).
 
 ### Correctness: planted traps on a real commerce warehouse (Phase 10)
 
@@ -66,7 +97,11 @@ There are 32 tasks (24 trap tasks, 8 controls), split into dev and held-out sets
 
 - **False alarms are the weak spot.** The guards warned on 64.5% of correct attempts at some point, mostly on exploratory queries. On 14.5% they warned on the final query, mostly fan-out warnings on deliberate line counts.
 
-### Cost: reuse across agents (Phase 6)
+### Earlier work: query cost (Phases 2–9)
+
+The project started as a cost-control layer for agents. That work still ships in the engine (cache, derivation, budgets, pools), and the study code behind these numbers is in `src/ukaidb/bench/legacy/`, with plans and transcripts in `docs/history/`.
+
+**Reuse across agents (Phase 6):**
 
 20 analytics questions over NYC taxi (9.55M rows) and ClickBench hits (1M rows), 10 attempts per question, 4 concurrent agents, 3 seeds:
 
@@ -78,7 +113,7 @@ There are 32 tasks (24 trap tasks, 8 controls), split into dev and held-out sets
 | derived answers checked against fresh execution | | | 54 of 54 match |
 
 - **Branching** on 9.55M rows: a pool is created in 57 ms with 0 bytes written.
-- **Live MCP session:** Claude Haiku cleaned 115,895 bad trips in a pool, checked for conflicts, rebased and merged, for $0.017 ([transcript](docs/mcp_session.md)).
+- **Live MCP session:** Claude Haiku cleaned 115,895 bad trips in a pool, checked for conflicts, rebased and merged, for $0.017 ([transcript](docs/history/mcp_session.md)).
 - **Provenance:** after the merge, `explain_result` reported the agent's earlier answer as stale and named the merge that caused it.
 
 ### What did not work (also measured)
@@ -160,35 +195,6 @@ Reproduce the free studies (taxi and hits data instructions are printed):
 uv run python -m ukaidb.bench reproduce
 ```
 
-## Semantic layer and auditable answers (Phase 11)
-
-Agents can ask for governed metrics instead of writing SQL:
-
-```json
-{"metrics": ["net_sales"], "group_by": ["customer_segment"], "filters": [{"dimension": "business_year", "op": "=", "value": 2024}]}
-```
-
-- **The rules are written once and reviewed:** currency conversion, store-local business days, the fiscal calendar, refunds summed per line, and the segment valid at order time are all compiled in.
-- **Requests that would double-count are refused,** such as shipping fees grouped by product category.
-- **Every answer comes with a receipt,** and `ukai explain-answer <query_id>` explains it in plain words. The explanation is checked against the current model and flags the answer as stale if the data has changed since.
-- **Offline result:** the layer's answers equal the reference SQL on all 25 commerce tasks it can express, on both the synthetic and the Contoso data. 7 tasks are deliberately left out of the model, to test the fallback to raw SQL.
-
-**With agents** (held-out, Claude Haiku, 1 seed; D and G are from an earlier run on the same tasks):
-
-| | D: raw SQL | G: raw SQL + guards | L: semantic layer |
-|---|---|---|---|
-| trap accuracy | 77.1% | 91.7% | **100%** (48/48) |
-| control accuracy | 100% | 100% | 100% |
-| input tokens per solved task | 66,434 | 58,274 | **56,091** |
-| LLM turns per solved task | 15.2 | 13.9 | **10.6** |
-
-Every trap attempt used `query_metrics`. Every control question outside the model was answered with raw SQL. The layer was designed to cover these trap questions, so this shows that agents adopt it and that it works; it doesn't show accuracy on questions the model wasn't built for.
-
-**Right for the right reasons (Phase 12, offline):** each answer's query was replayed on 5 generated datasets where every trap fires.
-- L: 66/66 held-out attempts correct.
-- Raw SQL: D had 2 and G 4 answers that were right only by luck on the real data, mostly time-zone conversions that happened not to matter.
-- SQL errors now come back with structured details and specific hints. The most common agent error was a stray trailing `"`, at 27 of 39.
-
 ## Limits
 
 - One model (Claude Haiku), one laptop, and few seeds. The Phase 10 comparison rests on 48 trap attempts per condition from one seed.
@@ -198,6 +204,6 @@ Every trap attempt used `query_metrics`. Every control question outside the mode
 
 ## Docs
 
-[PLAN](docs/PLAN.md) · [DECISIONS](docs/DECISIONS.md) · [RESULTS](docs/results.md) · [Phase 10 plan](docs/phase10_plan.md) · [RESEARCH](docs/RESEARCH.md) · [WRITEUP](docs/WRITEUP.md)
+[PLAN](docs/PLAN.md) · [DECISIONS](docs/DECISIONS.md) · [RESULTS](docs/results.md) · [Phase 10](docs/phase10_plan.md) · [Phase 11](docs/phase11_plan.md) · [Phase 12](docs/phase12_plan.md) · [earlier phases and transcripts](docs/history/) · [RESEARCH](docs/history/RESEARCH.md) · [WRITEUP (cost story)](docs/WRITEUP.md)
 
 License: MIT.

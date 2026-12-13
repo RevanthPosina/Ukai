@@ -1,6 +1,6 @@
 # Phase 3 plan: scorecard feedback loop (steerability)
 
-Follows docs/PLAN.md Phase 3 ("return the scorecard to the agent after every query; correctness dominates, cost is a tiebreaker; A/B on held-out tasks; guard against reward hacking"). It is enriched with what Phase 2 and docs/RESEARCH.md taught us. Written 2026-11-18.
+Follows docs/PLAN.md Phase 3 ("return the scorecard to the agent after every query; correctness dominates, cost is a tiebreaker; A/B on held-out tasks; guard against reward hacking"). It is enriched with what Phase 2 and docs/history/RESEARCH.md taught us. Written 2026-11-18.
 
 ## Why this phase
 

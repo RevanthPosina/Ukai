@@ -18,9 +18,9 @@ src/ukaidb/
   engine/         api.py (AgentEngine), fingerprint.py, safety.py, cache.py, estimator.py,
                   budget.py, session.py, log.py, scorecard.py, pools.py, errors.py, types.py
   server/         cli.py, mcp.py (Phase 5)
-  bench/          synthetic.py, workloads, harness
+  bench/          harness, commerce (Phase 10+), fixture_replay; legacy/ = earlier cost studies
   agents/         Claude agent loop (Phase 2)
-tests/  docs/ (PLAN.md DECISIONS.md results.md)  data/ (gitignored)
+tests/  docs/ (PLAN.md DECISIONS.md results.md; history/ = earlier plans)  data/ (gitignored)
 ```
 
 ## Rules

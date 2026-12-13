@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from ukaidb.bench import stash_replay as SR
+from ukaidb.bench.legacy import stash_replay as SR
 
 
 def row(ts, shape, est, actual, snap="s1"):

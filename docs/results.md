@@ -2,6 +2,8 @@
 
 Every number here has the command that produced it. Label: SIMULATED or REAL.
 
+> **Path note (2026-12-13):** the earlier study modules moved from `ukaidb.bench.<name>` to `ukaidb.bench.legacy.<name>` (replay, engine_replay, stash_replay, subplans, provenance_scale, layout, overhead, branchbench), and old plans and transcripts moved to `docs/history/`. Commands below were updated to the new paths; no result was re-run or changed. `python -m ukaidb.bench <subcommand>` commands are unchanged.
+
 ## Phase 1 (2026-11-17): correctness, not performance
 
 Machine: Apple Silicon Mac laptop, DuckDB 2.0.0, Python 3.12. Data: SIMULATED (`ukaidb.bench.synthetic`).
@@ -150,7 +152,7 @@ Reading:
 ## Derivation-cache replay study (2026-11-18): offline, no LLM calls
 
 Command: `uv run python -m ukaidb.bench replay --run data/runs/20261118-104314-69bb --condition A,B` (replays the real 10-attempt Haiku logs; $0).
-Rule (bench/replay.py): Q is answered from an earlier cached C when both have the same FROM/WHERE/GROUP BY/HAVING (canonicalized, positional refs resolved, date-part synonyms normalized) and Q's columns are a subset of C's (renames allowed), with a compatible ORDER BY/LIMIT (Q's LIMIT <= C's on the same order). The derived result is computed from C's stored Arrow result and verified against Q's real result.
+Rule (bench/legacy/replay.py): Q is answered from an earlier cached C when both have the same FROM/WHERE/GROUP BY/HAVING (canonicalized, positional refs resolved, date-part synonyms normalized) and Q's columns are a subset of C's (renames allowed), with a compatible ORDER BY/LIMIT (Q's LIMIT <= C's on the same order). The derived result is computed from C's stored Arrow result and verified against Q's real result.
 
 | replayed stream | queries | exact hits | derived hits (ok / tie / wrong) | miss | rows saved by exact | extra rows saved by derived | total rows |
 |---|---|---|---|---|---|---|---|
@@ -166,7 +168,7 @@ Reading:
 ## Riskier derivation rules: filter and roll-up (2026-11-18): offline replay, no LLM calls
 
 Command: `uv run python -m ukaidb.bench replay --run data/runs/20261118-104314-69bb --condition A,B`.
-Rules added to bench/replay.py, verified per rule against the real results (rel tol 1e-9 for project/filter, 1e-6 for re-aggregated values):
+Rules added to bench/legacy/replay.py, verified per rule against the real results (rel tol 1e-9 for project/filter, 1e-6 for re-aggregated values):
 - filter: Q's WHERE = C's WHERE plus extra conjuncts that touch only C's output columns (group keys if C is aggregated).
 - rollup: Q groups by a subset of C's keys; count/sum/min/max re-aggregate, avg = sum/count(x); count(DISTINCT), median and expressions over aggregates are not derivable.
 - filter+rollup: both.
@@ -245,7 +247,7 @@ Scan rows are summed over executed queries only; derived queries scan nothing. S
 
 ## Phase 4b: sorted layout (2026-11-18, offline, $0, REAL logged SQL)
 
-Command: `uv run python -m ukaidb.bench.layout --runs data/runs/20261118-104314-69bb data/runs/20261117-235849-7f7a data/runs/20261118-094808-8fd8 data/runs/20261118-102057-f2d8 --repeats 5`. Builds data/layout_sorted.duckdb (taxi ordered by pickup_at, hits by eventtime) and times all 110 distinct successful SQL statements from those runs' condition-A logs on both databases (median of 5 after a warm-up).
+Command: `uv run python -m ukaidb.bench.legacy.layout --runs data/runs/20261118-104314-69bb data/runs/20261117-235849-7f7a data/runs/20261118-094808-8fd8 data/runs/20261118-102057-f2d8 --repeats 5`. Builds data/layout_sorted.duckdb (taxi ordered by pickup_at, hits by eventtime) and times all 110 distinct successful SQL statements from those runs' condition-A logs on both databases (median of 5 after a warm-up).
 
 | query group | n | original total | sorted total | change | median per-query ratio |
 |---|---|---|---|---|---|
@@ -279,7 +281,7 @@ Reading:
 
 ## Phase 5: pinned pools on DuckLake, microbenchmark (2026-11-18)
 
-Command: `uv run python -m ukaidb.bench.branchbench --root data/lake_bench --source data/real.duckdb`. Data REAL (taxi, 9,554,778 rows), timings REAL wall-clock medians on one laptop through the AgentEngine API (cache disabled). Read query: `SELECT pu_location_id, count(*), sum(total_amount) FROM taxi GROUP BY 1`. Each nesting level deletes 1,000 rows and appends 1,000. Each live pool has a 1,000-row delete and a 1,000-row append.
+Command: `uv run python -m ukaidb.bench.legacy.branchbench --root data/lake_bench --source data/real.duckdb`. Data REAL (taxi, 9,554,778 rows), timings REAL wall-clock medians on one laptop through the AgentEngine API (cache disabled). Read query: `SELECT pu_location_id, count(*), sum(total_amount) FROM taxi GROUP BY 1`. Each nesting level deletes 1,000 rows and appends 1,000. Each live pool has a 1,000-row delete and a 1,000-row append.
 
 | measurement | result | note |
 |---|---|---|
@@ -310,8 +312,8 @@ Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (claude-haik
 
 | attempt | turns | $ | tools used | outcome | transcript |
 |---|---|---|---|---|---|
-| 1 | 11 | 0.0105 | 8 of 9 (no merge_pool) | Agent discarded the cleanup pool instead of the scratch pool, so there was nothing to merge; it reported its own mistake. Main stayed unchanged (115,895 negative trips), so pool isolation contained the error. | docs/mcp_session_attempt1.md |
-| 2 | 12 | 0.0112 | 9 of 9 | Cleanup merged: main went from 115,895 negative-fare trips to 0; diff showed 115,895 removed, 0 added. | docs/mcp_session_9tools.md |
+| 1 | 11 | 0.0105 | 8 of 9 (no merge_pool) | Agent discarded the cleanup pool instead of the scratch pool, so there was nothing to merge; it reported its own mistake. Main stayed unchanged (115,895 negative trips), so pool isolation contained the error. | docs/history/mcp_session_attempt1.md |
+| 2 | 12 | 0.0112 | 9 of 9 | Cleanup merged: main went from 115,895 negative-fare trips to 0; diff showed 115,895 removed, 0 added. | docs/history/mcp_session_9tools.md |
 
 Both attempts are reported; attempt 2 was a plain re-run with no prompt changes.
 
@@ -349,7 +351,7 @@ Reading:
 
 ## Phase 6 engine overhead vs plain DuckDB (2026-11-18, offline, $0, idle machine)
 
-Command: `uv run python -m ukaidb.bench.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Each of the 228 distinct agent SQL statements from the A logs is run through raw DuckDB and through AgentEngine with reuse off (safety check, fingerprint, explain, admission, profiling, logging).
+Command: `uv run python -m ukaidb.bench.legacy.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Each of the 228 distinct agent SQL statements from the A logs is run through raw DuckDB and through AgentEngine with reuse off (safety check, fingerprint, explain, admission, profiling, logging).
 
 | phase | queries | raw total | engine total | added per query: median / p90 / max | relative |
 |---|---|---|---|---|---|
@@ -369,15 +371,15 @@ The demo's act 1 now uses O10 with 6 agents because its SQL converges and the re
 ## Phase 7 provenance graph (2026-11-18)
 
 ### Scale (offline, $0)
-Command: `uv run python -m ukaidb.bench.provenance_scale --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6`. One graph per condition/seed log (18 logs, 2,214 query rows in all, 110-139 rows per log), built from the query log alone, since these runs predate the event log. Worst case across the 18 logs: graph build 0.3-0.4 ms median, lineage 0.0023 ms median (p99 0.013 ms), impact-style traversal 0.047 ms median (p99 0.072 ms). These graphs are small (about 130 queries each); larger logs were not measured.
+Command: `uv run python -m ukaidb.bench.legacy.provenance_scale --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6`. One graph per condition/seed log (18 logs, 2,214 query rows in all, 110-139 rows per log), built from the query log alone, since these runs predate the event log. Worst case across the 18 logs: graph build 0.3-0.4 ms median, lineage 0.0023 ms median (p99 0.013 ms), impact-style traversal 0.047 ms median (p99 0.072 ms). These graphs are small (about 130 queries each); larger logs were not measured.
 
 ### Live MCP sessions with explain_result (REAL model, about $0.01 each)
 Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (the task now has a 10th step: explain the step-3 result after the merge).
 
 | run | lake state | tools | outcome | transcript |
 |---|---|---|---|---|
-| 1 ($0.0093) | already cleaned by the earlier 9-tool session | 10 of 10 | Delete and merge changed 0 rows; explain_result correctly reported the step-3 result still current (why_invalidated empty). | docs/mcp_session_clean_lake.md |
-| 2 ($0.0097) | rebuilt fresh with `ukai lake init --force` | 10 of 10 | Main went from 115,895 negative trips to 0; explain_result reported the step-3 result stale, invalidated by the merge event, with lineage back to the original load event. | docs/mcp_session.md |
+| 1 ($0.0093) | already cleaned by the earlier 9-tool session | 10 of 10 | Delete and merge changed 0 rows; explain_result correctly reported the step-3 result still current (why_invalidated empty). | docs/history/mcp_session_clean_lake.md |
+| 2 ($0.0097) | rebuilt fresh with `ukai lake init --force` | 10 of 10 | Main went from 115,895 negative trips to 0; explain_result reported the step-3 result stale, invalidated by the merge event, with lineage back to the original load event. | docs/history/mcp_session.md |
 
 ## Phase 8D stash replay: per-shape stashed estimates vs the planner (2026-11-20, offline, $0, REAL logged workload)
 
@@ -398,7 +400,7 @@ Command: `uv run python -m ukaidb.bench stash-replay --runs data/runs/20261118-1
 
 ## Phase 8A cost of row-level conflict checks (2026-11-20, REAL data, REAL timings)
 
-- Command: `uv run python -m ukaidb.bench.branchbench --root data/lake_bench --source data/real.duckdb` (same as Phase 5).
+- Command: `uv run python -m ukaidb.bench.legacy.branchbench --root data/lake_bench --source data/real.duckdb` (same as Phase 5).
   - `merge_pool` (delete 1,000 + append 1,000 rows): 226.4 ms median of 3, vs 186 ms in Phase 5. Merge now also runs the row-level check.
   - The other rows are within noise of Phase 5: create_pool 60.6 ms; reads 31.9 ms on main, 46-48 ms in a pool, 312.0 ms eight levels deep; flat with 100 live pools.
 - Large case: an ad-hoc script on the same bench lake (one run, not part of branchbench).
@@ -407,7 +409,7 @@ Command: `uv run python -m ukaidb.bench stash-replay --runs data/runs/20261118-1
 
 ## Phase 8 re-check: engine overhead after 8A-8C (2026-11-21, offline, $0)
 
-Command: `uv run python -m ukaidb.bench.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Same 228 statements as Phase 6. Phase 8 changed the run() path only by sharing the derivation-pick code with explain and recording the single-flight leader id.
+Command: `uv run python -m ukaidb.bench.legacy.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Same 228 statements as Phase 6. Phase 8 changed the run() path only by sharing the derivation-pick code with explain and recording the single-flight leader id.
 
 | phase | raw total ms | engine total ms | added median / p90 / max ms | relative |
 |---|---|---|---|---|
@@ -424,12 +426,12 @@ After folding `estimate_cost` into `explain_query` (2026-11-21), the same measur
 
 Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (claude-haiku-5-5, cap $0.10; data/lake rebuilt with `uv run ukai lake init --root data/lake --from data/real.duckdb --force` before each run). Credentials came from an `ant auth login` profile. Before these runs, the demo accepted only ANTHROPIC_API_KEY; it now uses the bench's credential check (commit 8f04e6f).
 
-- **Run 1** ([transcript](mcp_session_12tools_bare_ids.md)): 12 turns, 133,453 input / 1,519 output tokens, $0.0141. All 12 tools used, in task order.
+- **Run 1** ([transcript](history/mcp_session_12tools_bare_ids.md)): 12 turns, 133,453 input / 1,519 output tokens, $0.0141. All 12 tools used, in task order.
   - `explain_query` estimated 1,910,955 rows; the query scanned 115,895.
   - The count was 115,895 before and 0 after, matching earlier sessions. `check_pool` reported mergeable with no conflicts; rebase and merge succeeded.
   - Gap found: `explain_result`'s `why_invalidated` returned bare event ids. The agent said the result was stale but only inferred that the event was the merge.
 - **Fix:** `why_invalidated` entries now include the event's kind, tables and ts, like the lineage `events`. Tested in `tests/test_mcp_tools.py`.
-- **Run 2** ([transcript](mcp_session.md)): 15 turns, $0.0168. All 12 tools used, same counts. The agent stated that the merge of cleanup into taxi invalidated its step-3 result, and listed the original load_table event as the lineage.
+- **Run 2** ([transcript](history/mcp_session.md)): 15 turns, $0.0168. All 12 tools used, same counts. The agent stated that the merge of cleanup into taxi invalidated its step-3 result, and listed the original load_table event as the lineage.
 - These two runs cost $0.031, bringing project LLM spend to about $3.21.
 
 ## Phase 9: metrics (semantic) layer, condition M vs D (2026-11-21): REAL agent, REAL data, 1 seed
@@ -453,7 +455,7 @@ M = D + a `metric` tool compiled from `src/ukaidb/bench/metrics.json` + one prom
 | LLM input tokens / solved | 88,059 | 111,368 (+26%) | 85,589 | 105,295 (+23%) |
 | LLM cost (USD, condition) | 0.108 | 0.130 | 0.106 | 0.123 |
 
-- **Decision (rule fixed in docs/phase9_plan.md): M does not help.** Rows scanned did not fall on either split; it rose 2% and 6%, far from the 20% bar. Held-out accuracy fell 5 points, more than the 2-point bar.
+- **Decision (rule fixed in docs/history/phase9_plan.md): M does not help.** Rows scanned did not fall on either split; it rose 2% and 6%, far from the 20% bar. Held-out accuracy fell 5 points, more than the 2-point bar.
 - **Cross-task reuse went from 0% to about 2.4%.** That's real but small. The tasks rarely share a grain and filters.
 - **Why scans didn't fall:** queries per attempt were already about 1.2, and D's cache and derivation already captured most within-task reuse. The canonical wide query must still execute once per grain, and it scans the whole filtered table, as the agents' own SQL did.
 - **The held-out accuracy drop is all on T12** (top 5 non-empty search phrases): M 3/10 vs D 8/10.

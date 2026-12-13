@@ -1,6 +1,6 @@
 """Phase 8B acceptance tests: explain, a dry run of the run() pipeline (adapted from PG19 EXPLAIN).
 
-Contract: docs/phase8_plan.md "8B" and docs/DECISIONS.md "Phase 8 contracts".
+Contract: docs/history/phase8_plan.md "8B" and docs/DECISIONS.md "Phase 8 contracts".
 """
 
 from __future__ import annotations

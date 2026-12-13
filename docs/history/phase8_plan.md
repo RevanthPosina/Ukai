@@ -78,7 +78,7 @@ Interfaces: `ukai stats [--by shape|agent|task] [--top N] [--json]`. No MCP tool
 
 Idea: like `pg_stash_advice`, remember what each query shape actually cost (from `rows_scanned` in the log) and use it at admission instead of, or alongside, the planner estimate.
 
-Measurement first, offline and free (`bench/stash_replay.py`), over the 3-seed headline logs:
+Measurement first, offline and free (`bench/legacy/stash_replay.py`), over the 3-seed headline logs:
 
 - for each executed query after the first of its shape, compare planner-estimate error vs stash error (median of earlier actuals for the shape on the same snapshots), reporting p50 and p90
 - count admission decisions that would change under the existing budgets
@@ -92,7 +92,7 @@ If shipped: `AgentEngine(stash_estimates=False)` by default; when on, admission 
 1. Lead: DECISIONS.md "Phase 8 contracts"; acceptance tests for 8A, 8B and 8C (red).
 2. builder (sonnet): 8A, then 8B, then 8C, each its own commit, until the tests pass.
 3. Lead: review 8A (tombstone migration, time-travel comparison, policy semantics, event details) and 8B (no side effects; agreement with run()).
-4. builder: `bench/stash_replay.py`; runner (haiku) runs it; lead applies the 8D decision rule and records the result in results.md.
+4. builder: `bench/legacy/stash_replay.py`; runner (haiku) runs it; lead applies the 8D decision rule and records the result in results.md.
 5. Lead: README limits updated (the silent-overwrite limit removed), WRITEUP paragraph, a demo act if one fits.
 
 ## Out of scope

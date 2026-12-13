@@ -12,7 +12,7 @@ Per directory this times:
 
 Each timing is measured with perf_counter on this machine; nothing is estimated.
 
-    python -m ukaidb.bench.provenance_scale --runs data/runs/X data/runs/Y
+    python -m ukaidb.bench.legacy.provenance_scale --runs data/runs/X data/runs/Y
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def measure(d: Path, repeats: int) -> dict[str, float | int]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m ukaidb.bench.provenance_scale")
+    ap = argparse.ArgumentParser(prog="python -m ukaidb.bench.legacy.provenance_scale")
     ap.add_argument("--runs", nargs="+", required=True, metavar="DIR")
     ap.add_argument("--repeats", type=int, default=5, help="graph builds timed per log")
     args = ap.parse_args(argv)
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
             f"| {m['imp_med']:.4f} | {m['imp_p99']:.4f} |"
         )
     print(f"\n{len(dirs)} logs, {tot_rows} query rows; built from the query log alone (no events).")
-    print(f"command: python -m ukaidb.bench.provenance_scale {' '.join(sys.argv[1:])}")
+    print(f"command: python -m ukaidb.bench.legacy.provenance_scale {' '.join(sys.argv[1:])}")
     return 0
 
 

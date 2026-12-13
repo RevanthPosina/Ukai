@@ -1,6 +1,6 @@
 """Phase 8A acceptance tests: row-level merge conflicts (adapted from PG19 conflict detection).
 
-Contract: docs/phase8_plan.md "8A" and docs/DECISIONS.md "Phase 8 contracts".
+Contract: docs/history/phase8_plan.md "8A" and docs/DECISIONS.md "Phase 8 contracts".
 `outside()` simulates a writer that bypasses the engine (so engine snapshot tokens do not move);
 it is the only place a test touches the backend's connection directly.
 """

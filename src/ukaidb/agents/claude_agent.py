@@ -39,7 +39,7 @@ SCORECARD_PROMPT_LINE = (
     "Each run_query result includes a scorecard; heed its warnings."
 )
 
-# Appended in condition M only (the metric tool is offered; see docs/phase9_plan.md).
+# Appended in condition M only (the metric tool is offered; see docs/history/phase9_plan.md).
 METRIC_PROMPT_LINE = (
     "If a question can be answered from the metric tool's definitions, prefer it; "
     "use run_query otherwise."

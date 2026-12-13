@@ -320,7 +320,7 @@ def cmd_report(a: argparse.Namespace) -> int:
 
 
 def cmd_subplans(a: argparse.Namespace) -> int:
-    from ukaidb.bench import subplans
+    from ukaidb.bench.legacy import subplans
 
     result = subplans.analyze_run(a.run, a.db)
     print(json.dumps(result, indent=2) if a.json else subplans.format_table(result))
@@ -328,7 +328,7 @@ def cmd_subplans(a: argparse.Namespace) -> int:
 
 
 def cmd_replay(a: argparse.Namespace) -> int:
-    from ukaidb.bench import replay
+    from ukaidb.bench.legacy import replay
 
     result = replay.replay_run(a.run, _conditions(a.condition))
     print(json.dumps(result, indent=2, default=str) if a.json else replay.format_markdown(result))
@@ -336,7 +336,7 @@ def cmd_replay(a: argparse.Namespace) -> int:
 
 
 def cmd_engine_replay(a: argparse.Namespace) -> int:
-    from ukaidb.bench import engine_replay
+    from ukaidb.bench.legacy import engine_replay
 
     modes = ["off", "on"] if a.derive == "both" else [a.derive]
     result = engine_replay.engine_replay(a.run, a.condition.upper(), a.db, modes)
@@ -363,7 +363,7 @@ def cmd_reproduce(a: argparse.Namespace) -> int:
 
 
 def cmd_stash_replay(a) -> int:
-    from ukaidb.bench import stash_replay as SR
+    from ukaidb.bench.legacy import stash_replay as SR
 
     rep = SR.run([Path(r) for r in a.runs], tuple(a.condition.split(",")))
     print(json.dumps(rep, indent=2) if a.json else SR.format_report(rep))

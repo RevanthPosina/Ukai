@@ -1,6 +1,6 @@
 # Phase 5 plan: real branching (pools) and agent interfaces
 
-Follows docs/PLAN.md Phase 5: "replace view-overlay branches with Iceberg snapshots; MCP server exposing run_query, estimate_cost, create_branch, diff_branch, scorecard; done when an MCP client (Claude) uses every tool and branch create is metadata-only on a large table, measured". It is enriched with the BranchBench gaps from docs/RESEARCH.md. Written 2026-11-18.
+Follows docs/PLAN.md Phase 5: "replace view-overlay branches with Iceberg snapshots; MCP server exposing run_query, estimate_cost, create_branch, diff_branch, scorecard; done when an MCP client (Claude) uses every tool and branch create is metadata-only on a large table, measured". It is enriched with the BranchBench gaps from docs/history/RESEARCH.md. Written 2026-11-18.
 
 ## What today's pools get wrong
 
