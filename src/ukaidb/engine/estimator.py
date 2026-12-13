@@ -16,9 +16,3 @@ def estimate(
             "sql_error", str(e), hint="Fix the SQL: check table and column names."
         ) from e
 
-
-def estimator_error(est: int | None, actual: int | None) -> float | None:
-    """Relative error of the estimate: (est - actual) / max(actual, 1)."""
-    if est is None or actual is None:
-        return None
-    return (est - actual) / max(actual, 1)
