@@ -14,6 +14,7 @@ Every number below comes from [docs/results.md](docs/results.md), which gives th
 |---|---|
 | Do agents fall into business-logic traps? | With only business definitions, agents avoided the planted traps on **77%** of held-out attempts (D). |
 | Do UkaiDB's guards help? | **77.1% → 91.7%** trap accuracy (+14.6 points) with the same docs, **12% fewer** input tokens, **0.39 ms** median per check. This was short of the **+15** bar fixed before the run, and it is reported as not met. |
+| Does a semantic layer fix it? | **Yes, on the questions it covers:** agents using governed metrics got **48/48** trap attempts right, against 77.1% writing their own SQL, with **16% fewer** input tokens. All 18 control attempts outside the model fell back to raw SQL correctly. This passed its pre-registered rule; it is one seed and compared with an earlier run. |
 | Is it just a docs problem? | Partly. With docs that also warn against each SQL pitfall, agents solved **50/50** dev attempts with no guards at all. |
 | Does reuse cut warehouse work? | **−57%** rows scanned per attempt (cache + derivation), with accuracy unchanged. |
 | What does the layer cost? | **+7.5 ms** per query warm (median) over plain DuckDB. |
@@ -147,7 +148,7 @@ Reproduce the free studies (taxi and hits data instructions are printed):
 uv run python -m ukaidb.bench reproduce
 ```
 
-## Semantic layer and auditable answers (Phase 11: built, not yet measured with agents)
+## Semantic layer and auditable answers (Phase 11)
 
 Agents can ask for governed metrics instead of writing SQL:
 
@@ -159,6 +160,17 @@ Agents can ask for governed metrics instead of writing SQL:
 - **Requests that would double-count are refused,** such as shipping fees grouped by product category.
 - **Every answer comes with a receipt,** and `ukai explain-answer <query_id>` explains it in plain words. The explanation is checked against the current model and flags the answer as stale if the data has changed since.
 - **Offline result:** the layer's answers equal the reference SQL on all 25 commerce tasks it can express, on both the synthetic and the Contoso data. 7 tasks are deliberately left out of the model, to test the fallback to raw SQL.
+
+**With agents** (held-out, Claude Haiku, 1 seed; D and G are from an earlier run on the same tasks):
+
+| | D: raw SQL | G: raw SQL + guards | L: semantic layer |
+|---|---|---|---|
+| trap accuracy | 77.1% | 91.7% | **100%** (48/48) |
+| control accuracy | 100% | 100% | 100% |
+| input tokens per solved task | 66,434 | 58,274 | **56,091** |
+| LLM turns per solved task | 15.2 | 13.9 | **10.6** |
+
+Every trap attempt used `query_metrics`. Every control question outside the model was answered with raw SQL. The layer was designed to cover these trap questions, so this shows that agents adopt it and that it works; it doesn't show accuracy on questions the model wasn't built for.
 
 Next ([phase12_plan.md](docs/phase12_plan.md)): binding errors an agent can fix in one turn, and replaying agent SQL against per-trap fixtures to tell answers that are correct from answers that are right by luck.
 
