@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import itertools
 import json
 import tempfile
 from pathlib import Path
@@ -68,19 +69,29 @@ def fixture_engines() -> list[AgentEngine]:
     return _ENGINES
 
 
-def _answer(engine: AgentEngine, task: dict, sql: str) -> Any:
-    s = engine.session("fixture-replay")
-    try:
-        t = engine.run(s, sql).table
-    finally:
-        engine.close_session(s)
-    cols = [c.to_pylist() for c in t.columns]
-    rows = [[json_safe(c[i]) for c in cols] for i in range(t.num_rows)]
+def _shape(task: dict, rows: list[list]) -> Any:
     if task["answer"]["kind"] == "scalar":
         if len(rows) != 1 or len(rows[0]) != 1:
             return rows  # not a scalar: the checker will reject it
         return rows[0][0]
     return rows
+
+
+def _project(rows: list[list], cols: tuple[int, ...] | None) -> list[list]:
+    if cols is None:
+        return rows
+    return [[r[i] for i in cols] for r in rows]
+
+
+def _answer(engine: AgentEngine, task: dict, sql: str, cols: tuple[int, ...] | None = None) -> Any:
+    s = engine.session("fixture-replay")
+    try:
+        t = engine.run(s, sql).table
+    finally:
+        engine.close_session(s)
+    columns = [c.to_pylist() for c in t.columns]
+    rows = [[json_safe(c[i]) for c in columns] for i in range(t.num_rows)]
+    return _shape(task, _project(rows, cols))
 
 
 def _truth(task: dict, idx: int, engine: AgentEngine) -> Any:
@@ -90,13 +101,16 @@ def _truth(task: dict, idx: int, engine: AgentEngine) -> Any:
     return _TRUTH[key]
 
 
-def replay(task: dict, sql: str) -> list[checker.CheckResult | None]:
-    """Per fixture: the check of `sql`'s result against the reference result, or None on error."""
+def replay(
+    task: dict, sql: str, cols: tuple[int, ...] | None = None
+) -> list[checker.CheckResult | None]:
+    """Per fixture: the check of `sql`'s result (projected to `cols`, if given) against the
+    reference result, or None on error."""
     out: list[checker.CheckResult | None] = []
     for idx, engine in enumerate(fixture_engines()):
         truth = _truth(task, idx, engine)
         try:
-            ans = _answer(engine, task, sql)
+            ans = _answer(engine, task, sql, cols)
         except Exception:
             out.append(None)
             continue
@@ -110,12 +124,14 @@ def replay(task: dict, sql: str) -> list[checker.CheckResult | None]:
     return out
 
 
-def grade(task: dict, sql: str | None, real_passed: bool) -> str:
+def grade(
+    task: dict, sql: str | None, real_passed: bool, cols: tuple[int, ...] | None = None
+) -> str:
     if not real_passed:
         return "wrong"
     if not sql:
         return "unreplayable"
-    results = replay(task, sql)
+    results = replay(task, sql, cols)
     if any(r is None for r in results):
         return "unreplayable"
     if any(not r.correct for r in results if r is not None):
@@ -169,6 +185,72 @@ def final_sql(row: dict) -> str | None:
     return None
 
 
+def _parse_calls(row: dict) -> tuple[list[tuple[str, dict]], dict[str, dict | None]]:
+    """(name, {"id", "args"}) for each tool call in order, and tool results by call id."""
+    results: dict[str, dict | None] = {}
+    calls: list[tuple[str, dict]] = []
+    for m in row.get("messages") or []:
+        if m.get("role") == "tool" and m.get("tool_call_id"):
+            results[m["tool_call_id"]] = _body(m.get("content"))
+        elif m.get("role") == "assistant":
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                calls.append((fn.get("name", ""), {"id": tc.get("id"), "args": args}))
+    return calls, results
+
+
+def answer_source(task: dict, row: dict) -> tuple[str, tuple[int, ...]] | None:
+    """The (sql, column indices) whose result produced the submitted answer, or None."""
+    calls, results = _parse_calls(row)
+    last_submit = max((i for i, (n, _) in enumerate(calls) if n == "submit_answer"), default=None)
+    if last_submit is None:
+        return None
+    args = calls[last_submit][1]["args"]
+    if not isinstance(args, dict) or args.get("answer") is None:
+        return None
+    submitted = args["answer"]
+    scalar = task["answer"]["kind"] == "scalar"
+    if scalar:
+        width = 1
+    elif isinstance(submitted, list) and submitted and isinstance(submitted[0], list | tuple):
+        width = len(submitted[0])
+    else:
+        return None
+    for name, c in reversed(calls[:last_submit]):
+        body = results.get(c["id"])
+        if not body or body.get("status") != "ok" or body.get("truncated"):
+            continue
+        if name == "run_query":
+            sql = c["args"].get("sql") if isinstance(c["args"], dict) else None
+        elif name == "query_metrics":
+            sql = body.get("sql")
+        else:
+            continue
+        rows = body.get("rows")
+        if not (isinstance(sql, str) and sql.strip() and isinstance(rows, list)):
+            continue
+        ncols = len(body.get("columns") or (rows[0] if rows and isinstance(rows[0], list) else []))
+        if (
+            width < 1
+            or width > ncols
+            or any(not isinstance(r, list) or len(r) != ncols for r in rows)
+        ):
+            continue
+        for sel in itertools.permutations(range(ncols), width):
+            projected = _project(rows, sel)
+            if scalar:
+                if len(projected) != 1:
+                    continue
+                projected = projected[0][0]
+            if checker.check(task, projected, truth=submitted).correct:
+                return sql, tuple(sel)
+    return None
+
+
 def regrade_run(run_dir: str | Path, tasks_path: str | Path = commerce.TASKS_PATH) -> dict:
     run_dir = Path(run_dir)
     tasks = {t["id"]: t for t in json.loads(Path(tasks_path).read_text())}
@@ -186,7 +268,9 @@ def regrade_run(run_dir: str | Path, tasks_path: str | Path = commerce.TASKS_PAT
             task = tasks.get(r.get("task_id"))
             if task is None:
                 continue
-            g = grade(task, final_sql(r), bool(r["passed"]))
+            src = answer_source(task, r)
+            sql, cols = src if src else (None, None)
+            g = grade(task, sql, bool(r["passed"]), cols)
             counts[g] += 1
             rows.append({"id": r.get("id"), "condition": cond, "task_id": r["task_id"], "grade": g})
     out["rows"] = rows

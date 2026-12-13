@@ -120,7 +120,7 @@ def test_final_sql_picks_the_last_successful_data_call(tasks):
 def test_regrade_run_and_cli(tmp_path, tasks):
     t1, t7 = tasks["C-T1-1"], tasks["C-T7-3"]
     sub = lambda: ("submit_answer", {"answer": 0}, {"status": "ok"})  # noqa: E731
-    ok = {"status": "ok", "rows": []}
+    ok = {"status": "ok", "columns": ["x"], "rows": [[0]], "truncated": False}  # matches answer 0
     rows = [
         _row("D-1", "C-T1-1", True, [("run_query", {"sql": t1["reference_sql"]}, ok), sub()]),
         _row("D-2", "C-T7-3", True, [("run_query", {"sql": t7["naive_sql"]}, ok), sub()]),
@@ -146,3 +146,47 @@ def test_regrade_run_and_cli(tmp_path, tasks):
         timeout=600,
     )
     assert p.returncode == 0 and "lucky" in p.stdout, p.stderr
+
+
+def _row_with_answer(task_id, passed, calls, answer):
+    row = _row(
+        "x", task_id, passed, [*calls, ("submit_answer", {"answer": answer}, {"status": "ok"})]
+    )
+    return row
+
+
+def test_answer_source_finds_the_query_behind_the_answer(tasks):
+    t = tasks["C-N-4"]  # rows: category, total quantity
+    wide = {
+        "status": "ok",
+        "columns": ["category", "lines", "qty"],
+        "rows": [["Audio", 3, 10.0], ["Computers", 5, 20.0]],
+        "truncated": False,
+    }
+    diag = {"status": "ok", "columns": ["n"], "rows": [[8]], "truncated": False}
+    row = _row_with_answer(
+        "C-N-4",
+        True,
+        [("run_query", {"sql": "SELECT wide"}, wide), ("run_query", {"sql": "SELECT diag"}, diag)],
+        [["Audio", 10.0], ["Computers", 20.0]],
+    )
+    assert replay.answer_source(t, row) == ("SELECT wide", (0, 2))
+    s = tasks["C-N-6"]  # scalar
+    two = {"status": "ok", "columns": ["a", "b"], "rows": [[7, 99]], "truncated": False}
+    row2 = _row_with_answer("C-N-6", True, [("run_query", {"sql": "SELECT two"}, two)], 99)
+    assert replay.answer_source(s, row2) == ("SELECT two", (1,))
+    cut = {**wide, "truncated": True}
+    row3 = _row_with_answer(
+        "C-N-4", True, [("run_query", {"sql": "SELECT cut"}, cut)], [["Audio", 10.0]]
+    )
+    assert replay.answer_source(t, row3) is None
+
+
+def test_projection_is_applied_on_fixtures(tasks):
+    t = tasks["C-N-4"]
+    wide_ref = (
+        "SELECT p.category, count(*) AS n, sum(l.quantity) AS q "
+        "FROM order_lines l JOIN products p ON p.product_key = l.product_key GROUP BY 1"
+    )
+    assert replay.grade(t, wide_ref, real_passed=True, cols=(0, 2)) == "correct"
+    assert replay.grade(t, wide_ref, real_passed=True, cols=(0, 1)) == "lucky"

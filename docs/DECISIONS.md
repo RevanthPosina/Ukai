@@ -387,5 +387,11 @@ Plan: `docs/phase12_plan.md`. Tests: `tests/test_bind_errors.py`, `tests/test_fi
     - otherwise `lucky` if any fixture check failed
     - otherwise `correct`
   - `final_sql(transcript_row) -> str | None`: from an autopsy transcript row (as written by `harness.transcript_row`), the SQL behind the submitted answer. That is the SQL of the last successful data call before the last `submit_answer`: a `run_query` call's `sql` argument, or the `sql` field of a successful `query_metrics` result. A tool result is successful when its JSON body has `status` `ok`.
+  - **Correction (2026-12-12, after the first re-grade):** "the last successful data call" isn't the source of the answer. Agents often finish with a diagnostic query, or submit some of the columns of a wider result. With that rule, even the semantic-layer run graded 44/66 "lucky". New rule:
+    - **`answer_source(task, transcript_row) -> (sql, cols) | None`** checks the successful data calls before the last `submit_answer`, latest first. Calls whose result is `truncated` are skipped.
+    - A call is the source if some ordered selection of its columns (`cols`: indices, length = the answer's width: 1 for scalar tasks, otherwise the submitted rows' width), applied to its result `rows`, passes `checker.check(task, projected, truth=<submitted answer>)`. A scalar is taken from a 1-row projection.
+    - The first such call wins. `None` means no source was found.
+    - `replay(task, sql, cols=None)` and `grade(task, sql, real_passed, cols=None)` apply the same column selection to each fixture result before checking. `regrade_run` uses `answer_source` and grades `unreplayable` when it is `None`.
+    - `final_sql` stays as it was, for reference.
   - `regrade_run(run_dir, tasks_path=commerce.TASKS_PATH) -> dict`: for every `<cond>/seed*/transcripts.jsonl` under the run dir, it grades each row whose `passed` is not None and returns `{cond: {"correct": n, "lucky": n, "wrong": n, "unreplayable": n}}` plus `"rows"` (one entry per attempt: `id`, `condition`, `task_id`, `grade`). It writes the same thing to `<run_dir>/regrade.json`.
   - CLI: `python -m ukaidb.bench.fixture_replay RUN_DIR [--tasks PATH]` prints a per-condition table and writes `regrade.json`.

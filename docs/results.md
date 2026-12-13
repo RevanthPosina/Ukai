@@ -585,3 +585,35 @@ The rule was pre-registered in `docs/phase11_plan.md` (commit `3521ba3`) before 
 - The model's `describe()` text (definitions plus grain rules) is part of what L shows the agent.
 
 Project LLM spend after this run: about $4.43 of the $5 cap.
+
+## Phase 12B re-analysis: fixture replay of every saved Phase 10/11 answer (2026-12-12): offline, $0, REAL saved transcripts
+
+This is a re-analysis of runs already paid for. **It doesn't change any pre-registered result above.**
+
+Command (per run dir): `uv run python -m ukaidb.bench.fixture_replay data/runs/<run>`. It writes `regrade.json` in the run dir.
+
+**Method:**
+- Every attempt's answer is traced to the query that produced it: the latest successful query whose result, with the columns the agent copied, matches the submitted answer.
+- That query is replayed on 5 generated fixture datasets (seeds 1-5, 2,000 orders each), where every trap task's naive SQL is known to fail on at least one of them. On each fixture it is graded against the reference SQL with the same checker and tolerances.
+- **correct**: right on the real data and on all 5 fixtures. **lucky**: right on the real data, wrong on at least one fixture. **wrong**: wrong on the real data. **unreplayable**: no source query found.
+
+| run | condition | correct | lucky | wrong | unreplayable |
+|---|---|---|---|---|---|
+| full catalog, dev (`20261212-182148-736e`) | D | 49 | 0 | 0 | 1 |
+| lean catalog, dev (`20261212-192054-4d25`) | D | 27 | 0 | 12 | 0 |
+| lean catalog, held-out (`20261212-192614-d332`) | D | 53 | 2 | 11 | 0 |
+| lean catalog, held-out (`20261212-192614-d332`) | G | 58 | 4 | 4 | 0 |
+| lean catalog, held-out (`20261212-201856-0fcc`) | L | **66** | **0** | 0 | 0 |
+
+**The 6 lucky answers** (D: C-T2-3, C-T7-2; G: C-T1-2, C-T1-3, C-T2-3, C-T7-2):
+- Four convert to store-local time without first declaring the stored timestamp UTC, e.g. `timezone(s.tz, o.order_ts)` instead of `timezone(s.tz, timezone('UTC', o.order_ts))`, or by taking the rate date from a converted timestamp. On the real data this happened not to change the answer; on 2-4 of the 5 fixtures it does.
+- One (G C-T1-3) fails on 1 of 5 fixtures. The cause is not established.
+- One (C-T7-2, single-day windows) is right in total but not on every day of the window across fixtures.
+
+**Unreplayable:** the 1 in the full-catalog run (C-T7-1) had no query whose result matched the submitted answer.
+
+**Reading:**
+- On held-out trap tasks, "right for the right reasons" is 53/66 for D and 58/66 for G, against 66/66 for the semantic layer. Lucky answers are rare (2-4 per condition), but they exist only where agents wrote raw SQL.
+- The time-zone mistake is the one the Phase 10 isolation rule hid: no order within 14 hours of a month boundary in the real data.
+
+**Correction during this analysis:** the first re-grade used "the agent's last successful query" as the answer source. It graded 44/66 of the semantic-layer attempts "lucky", because agents often finish with a check query. The rule was corrected (see `docs/DECISIONS.md`, Phase 12 contracts) before these numbers were recorded.
