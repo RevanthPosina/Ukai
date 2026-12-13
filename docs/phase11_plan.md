@@ -32,3 +32,20 @@ All 24 trap tasks and C-N-8 can be expressed as metric requests. C-N-1 to C-N-7 
 - The decision rule is written before the run.
 
 Offline acceptance comes first: for every expressible task, the layer's answer equals the reference SQL's answer on both bases.
+
+## Pre-registered rule for the held-out L run (2026-12-12, before the run)
+
+**Run:** `--condition L --split heldout --seeds 1 --attempts 3 --catalog src/ukaidb/bench/commerce_catalog_lean.json --semantic src/ukaidb/bench/commerce_semantic.json --max-usd 0.25`, with Claude Haiku. Budget allows only L, so it is compared with the D and G held-out lean results already recorded in `docs/results.md` (run `20261212-192614-d332`: same tasks, model, catalog and attempts, run at a different time). This is a cross-run comparison, and it will be reported as one.
+
+**L passes if all of these hold:**
+1. Held-out trap accuracy ≥ D + 15 points, i.e. ≥ 92.1% (at least 45/48). This is the same bar G missed.
+2. Control accuracy within 2 points of D's 100%, i.e. 18/18. Five of the six held-out controls are outside the model, so this tests the fallback to raw SQL.
+3. LLM input tokens per solved task ≤ D's 66,434 + 25%.
+
+**Reported, not gated:**
+- semantic adoption (attempts with at least one successful `query_metrics` call)
+- semantic-only attempts
+- trap accuracy per trap
+- G for reference
+
+If the cap cuts the run short, the result is reported as truncated and the rule is judged on the attempts that ran, with the best and worst cases shown.
