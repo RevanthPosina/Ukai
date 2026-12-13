@@ -2,5 +2,5 @@
 
 PACKAGE = "ukaidb"
 CLI = "ukai"
-PRODUCT = "UkaiDB"
+PRODUCT = "Ukai"
 STATE_DIR_DEFAULT = f".{CLI}"

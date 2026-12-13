@@ -1,6 +1,7 @@
 """BranchBench-style microbenchmark of pinned pools on DuckLake (Phase 5).
 
-    python -m ukaidb.bench.branchbench --root data/lake_bench --source data/real.duckdb [--quick]
+    python -m ukaidb.bench.legacy.branchbench --root data/lake_bench \
+        --source data/real.duckdb [--quick]
 
 Loads the taxi table from --source into a fresh DuckLake at --root and times pool operations
 through the AgentEngine API (cache disabled, so every read executes). REAL data, REAL timings:
@@ -229,7 +230,7 @@ def run(root: Path, source: str, quick: bool) -> list[tuple[str, str, str]]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="python -m ukaidb.bench.branchbench")
+    ap = argparse.ArgumentParser(prog="python -m ukaidb.bench.legacy.branchbench")
     ap.add_argument("--root", default="data/lake_bench", help="fresh DuckLake directory")
     ap.add_argument("--source", default="data/real.duckdb", help="DuckDB file with a taxi table")
     ap.add_argument("--quick", action="store_true", help="first 1M rows, fewer repetitions")

@@ -13,6 +13,8 @@ from ukaidb.agents.claude_agent import PRICES, ClaudeAgent, SpendMeter, default_
 from ukaidb.agents.ollama_agent import OllamaAgent
 from ukaidb.agents.scripted_agent import ScriptedAgent
 from ukaidb.bench import harness
+from ukaidb.engine.guards import Catalog
+from ukaidb.engine.semantic import SemanticModel
 
 DEFAULT_DB = "data/real.duckdb"
 DEFAULT_OUT = "data/runs"
@@ -44,6 +46,24 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--max-wall-ms", type=int, default=120_000, help="per-query wall limit")
     p.add_argument("--tasks", default=None, help="tasks.json override")
     p.add_argument("--attempts", type=int, default=1, help="parallel attempts per task")
+    p.add_argument(
+        "--save-transcripts",
+        action="store_true",
+        help="write per-seed transcripts.jsonl (autopsy generic JSONL: messages + passed)",
+    )
+    p.add_argument(
+        "--catalog",
+        default=None,
+        help="governed catalog JSON (e.g. src/ukaidb/bench/commerce_catalog.json); shown in "
+        "get_schema for every condition and enforced as guards in condition G",
+    )
+    p.add_argument(
+        "--semantic",
+        default=None,
+        metavar="PATH",
+        help="semantic model JSON (e.g. src/ukaidb/bench/commerce_semantic.json); required by "
+        "condition L, which offers the query_metrics and explain_answer tools",
+    )
 
     p = sub.add_parser("estimate", help="print a cost estimate; makes no API calls")
     p.add_argument("--agent", choices=["claude", "ollama"], default="claude")
@@ -271,23 +291,36 @@ def cmd_run(a: argparse.Namespace) -> int:
         row_cap=row_cap,
         max_wall_ms=a.max_wall_ms,
         attempts=a.attempts,
-        extra_meta={"split": a.split, "db": a.db, "max_usd": a.max_usd if meter else None},
+        save_transcripts=a.save_transcripts,
+        catalog=Catalog.load(a.catalog) if a.catalog else None,
+        semantic=SemanticModel.load(a.semantic) if a.semantic else None,
+        extra_meta={
+            "split": a.split,
+            "db": a.db,
+            "max_usd": a.max_usd if meter else None,
+            "catalog_path": a.catalog,
+            "semantic_path": a.semantic,
+        },
     )
     print(f"run dir: {run_dir}")
-    print(harness.format_report(harness.build_report(run_dir, tasks)))
+    text = harness.format_report(harness.build_report(run_dir, tasks))
+    (Path(run_dir) / "report.md").write_text(text + "\n")
+    print(text)
     return 0
 
 
 def cmd_report(a: argparse.Namespace) -> int:
     tasks = harness.load_tasks(a.tasks)
     report = harness.build_report(a.run, tasks)
-    print(harness.format_report(report))
-    print(f"\nwrote {Path(a.run) / 'report.json'}")
+    text = harness.format_report(report)
+    (Path(a.run) / "report.md").write_text(text + "\n")
+    print(text)
+    print(f"\nwrote {Path(a.run) / 'report.json'} and {Path(a.run) / 'report.md'}")
     return 0
 
 
 def cmd_subplans(a: argparse.Namespace) -> int:
-    from ukaidb.bench import subplans
+    from ukaidb.bench.legacy import subplans
 
     result = subplans.analyze_run(a.run, a.db)
     print(json.dumps(result, indent=2) if a.json else subplans.format_table(result))
@@ -295,7 +328,7 @@ def cmd_subplans(a: argparse.Namespace) -> int:
 
 
 def cmd_replay(a: argparse.Namespace) -> int:
-    from ukaidb.bench import replay
+    from ukaidb.bench.legacy import replay
 
     result = replay.replay_run(a.run, _conditions(a.condition))
     print(json.dumps(result, indent=2, default=str) if a.json else replay.format_markdown(result))
@@ -303,7 +336,7 @@ def cmd_replay(a: argparse.Namespace) -> int:
 
 
 def cmd_engine_replay(a: argparse.Namespace) -> int:
-    from ukaidb.bench import engine_replay
+    from ukaidb.bench.legacy import engine_replay
 
     modes = ["off", "on"] if a.derive == "both" else [a.derive]
     result = engine_replay.engine_replay(a.run, a.condition.upper(), a.db, modes)
@@ -330,7 +363,7 @@ def cmd_reproduce(a: argparse.Namespace) -> int:
 
 
 def cmd_stash_replay(a) -> int:
-    from ukaidb.bench import stash_replay as SR
+    from ukaidb.bench.legacy import stash_replay as SR
 
     rep = SR.run([Path(r) for r in a.runs], tuple(a.condition.split(",")))
     print(json.dumps(rep, indent=2) if a.json else SR.format_report(rep))

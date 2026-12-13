@@ -200,13 +200,13 @@ def reproduce(
         ),
         (
             "Layout (sorted vs unsorted)",
-            ["-m", "ukaidb.bench.layout", "--runs", run_arg, "--db", db],
+            ["-m", "ukaidb.bench.legacy.layout", "--runs", run_arg, "--db", db],
         ),
         (
             "BranchBench (quick) into a temp root",
             [
                 "-m",
-                "ukaidb.bench.branchbench",
+                "ukaidb.bench.legacy.branchbench",
                 "--quick",
                 "--root",
                 str(tmp / "lake"),
@@ -216,7 +216,7 @@ def reproduce(
         ),
         (
             "Overhead versus plain DuckDB",
-            ["-m", "ukaidb.bench.overhead", "--runs", run_arg, "--db", db],
+            ["-m", "ukaidb.bench.legacy.overhead", "--runs", run_arg, "--db", db],
         ),
     ]
     try:

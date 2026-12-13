@@ -1,4 +1,4 @@
-# What happens when LLM agents share a database: building and measuring UkaiDB
+# What happens when LLM agents share a database: building and measuring Ukai
 
 *Draft post. Every number below is traceable to [docs/results.md](results.md), which lists the command that produced it.*
 
@@ -6,9 +6,9 @@
 
 LLM agents are becoming a database workload. A CIDR 2026 paper from Berkeley, ["Supporting Our AI Overlords"](https://arxiv.org/abs/2509.00997), calls their behaviour *agentic speculation*: high-volume, redundant, heterogeneous, steerable probing. If that's right, a layer between agents and the engine should be able to save a lot of work: reuse what other agents already computed, stop runaway queries, and let agents experiment without touching shared data.
 
-I wanted to know how much of that holds up when you measure it with real agents on real data. So I built UkaiDB: a Python control layer over DuckDB (and DuckLake for branching), plus a benchmark harness, and ran Claude agents through it.
+I wanted to know how much of that holds up when you measure it with real agents on real data. So I built Ukai: a Python control layer over DuckDB (and DuckLake for branching), plus a benchmark harness, and ran Claude agents through it.
 
-UkaiDB doesn't invent new techniques. It combines published ones (result caching, single-flight dedup, semantic-cache-style derivation, budgets, copy-on-write branching) behind one agent-facing API, and it measures each one, including the ones that didn't pay off.
+Ukai doesn't invent new techniques. It combines published ones (result caching, single-flight dedup, semantic-cache-style derivation, budgets, copy-on-write branching) behind one agent-facing API, and it measures each one, including the ones that didn't pay off.
 
 ## Setup
 
@@ -53,7 +53,7 @@ On held-out tasks it made no difference: 95% vs 94% accuracy (p = 0.76) and slig
 
 ## Finding 5: branches for agents, on an embedded engine
 
-[BranchBench (2026)](https://arxiv.org/abs/2604.17180) found that branchable databases trade branch-creation speed against read speed, and that none supports aggregating across branches. It also only covers transactional systems (Postgres- and MySQL-compatible), not embedded analytical engines. UkaiDB's pools run on DuckLake:
+[BranchBench (2026)](https://arxiv.org/abs/2604.17180) found that branchable databases trade branch-creation speed against read speed, and that none supports aggregating across branches. It also only covers transactional systems (Postgres- and MySQL-compatible), not embedded analytical engines. Ukai's pools run on DuckLake:
 
 - Each pool is pinned to its base snapshot via time travel. Deletes are tombstones and appends go to a delta, so creating a pool writes **0 bytes** of data. It took 57 ms on the 9.55M-row table.
 - Reads cost 28 ms on main, 48 ms in a pool and 304 ms eight levels deep, and are flat with 100 live pools.
@@ -63,7 +63,7 @@ Through the MCP server, Claude Haiku cleaned 115,895 negative-fare trips in a po
 
 ## Finding 6: answers that can explain themselves
 
-Once agents share caches and branches, "is this answer still true?" becomes a real question. UkaiDB keeps a second append-only log of every write: loads, appends, and every pool create, write, merge, rebase and discard, with snapshot tokens before and after. Together with the query log, which records which result was served from which source and which snapshots it read, that forms a provenance graph (query-level, not tuple-level):
+Once agents share caches and branches, "is this answer still true?" becomes a real question. Ukai keeps a second append-only log of every write: loads, appends, and every pool create, write, merge, rebase and discard, with snapshot tokens before and after. Together with the query log, which records which result was served from which source and which snapshots it read, that forms a provenance graph (query-level, not tuple-level):
 
 - `lineage` follows a cached or derived answer back to the query that actually ran and the writes behind its data.
 - `impact` lists every answer a merge made stale, including answers served from a stale cache entry. Pool queries are marked "pinned", stale by design.
@@ -123,4 +123,4 @@ The questions rarely share a grain, and within a question, caching had already c
 - DuckDB and DuckLake
 - DDIA (Kleppmann & Riccomini) for the log-as-source-of-truth and MVCC framing
 
-The full list with how each was used is in [RESEARCH.md](RESEARCH.md).
+The full list with how each was used is in [RESEARCH.md](history/RESEARCH.md).

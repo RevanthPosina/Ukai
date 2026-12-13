@@ -8,7 +8,7 @@ compares wall time (median of N repeats, after one warm-up each).
 "Scan rows" in our logs are rows after pushed-down filters, so they cannot show pruning;
 wall time is the measure here. Bench code may use duckdb directly.
 
-    python -m ukaidb.bench.layout --runs data/runs/X data/runs/Y [--repeats 5]
+    python -m ukaidb.bench.legacy.layout --runs data/runs/X data/runs/Y [--repeats 5]
 """
 
 from __future__ import annotations

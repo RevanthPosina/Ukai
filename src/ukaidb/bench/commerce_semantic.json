@@ -1,0 +1,134 @@
+{
+  "name": "commerce",
+  "version": 1,
+  "description": "Governed metrics for the commerce warehouse. Every money metric is in US dollars and excludes cancelled orders; every date dimension is the store-local business day.",
+  "bases": {
+    "order": {
+      "sql": "SELECT o.order_key, o.status AS order_status, o.currency_code, o.shipping_fee, cr.rate_to_usd,\n CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE) AS business_date,\n s.country AS store_country, h.segment AS customer_segment, fc.fiscal_year, fc.fiscal_quarter\nFROM orders o\nJOIN stores s ON s.store_key = o.store_key\nLEFT JOIN currency_rates cr ON cr.currency_code = o.currency_code AND cr.rate_date = CAST(o.order_ts AS DATE)\nLEFT JOIN customer_history h ON h.customer_key = o.customer_key AND o.order_ts >= h.valid_from AND (h.valid_to IS NULL OR o.order_ts < h.valid_to)\nLEFT JOIN fiscal_calendar fc ON fc.cal_date = CAST(timezone(s.tz, timezone('UTC', o.order_ts)) AS DATE)",
+      "key": [
+        "order_key"
+      ],
+      "description": "One row per order, with its business day, fiscal period, store country, USD rate and the customer's segment at order time."
+    },
+    "line": {
+      "sql": "SELECT l.line_number, l.quantity, l.net_amount, l.gross_amount, coalesce(rf.refunded, 0) AS refunded,\n p.category AS product_category, p.brand AS product_brand, ob.*\nFROM order_lines l\nJOIN order_base ob ON ob.order_key = l.order_key\nJOIN products p ON p.product_key = l.product_key\nLEFT JOIN (SELECT order_key, line_number, sum(refund_amount) AS refunded FROM refunds GROUP BY order_key, line_number) rf\n ON rf.order_key = l.order_key AND rf.line_number = l.line_number",
+      "key": [
+        "order_key",
+        "line_number"
+      ],
+      "parent": "order",
+      "description": "One row per order line, with its product, its refunds summed per line, and every attribute of its order."
+    }
+  },
+  "dimensions": {
+    "business_date": {
+      "base": "order",
+      "expr": "business_date",
+      "type": "date",
+      "description": "Store-local calendar day of the order."
+    },
+    "business_year": {
+      "base": "order",
+      "expr": "year(business_date)",
+      "type": "int",
+      "description": "Calendar year of the business day."
+    },
+    "business_quarter": {
+      "base": "order",
+      "expr": "quarter(business_date)",
+      "type": "int",
+      "description": "Calendar quarter (1-4) of the business day."
+    },
+    "business_month": {
+      "base": "order",
+      "expr": "month(business_date)",
+      "type": "int",
+      "description": "Calendar month (1-12) of the business day."
+    },
+    "fiscal_year": {
+      "base": "order",
+      "expr": "fiscal_year",
+      "type": "int",
+      "description": "Fiscal year (starts 1 July, named by the year it ends) of the business day."
+    },
+    "fiscal_quarter": {
+      "base": "order",
+      "expr": "fiscal_quarter",
+      "type": "int",
+      "description": "Fiscal quarter (1-4; Q1 = July-September) of the business day."
+    },
+    "store_country": {
+      "base": "order",
+      "expr": "store_country",
+      "type": "string",
+      "description": "Country of the store that took the order."
+    },
+    "customer_segment": {
+      "base": "order",
+      "expr": "customer_segment",
+      "type": "string",
+      "description": "The customer's segment when the order was placed (Standard, Silver or Gold)."
+    },
+    "order_status": {
+      "base": "order",
+      "expr": "order_status",
+      "type": "string",
+      "description": "Order status: placed, shipped or cancelled."
+    },
+    "product_category": {
+      "base": "line",
+      "expr": "product_category",
+      "type": "string",
+      "description": "Category of the product on the line."
+    },
+    "product_brand": {
+      "base": "line",
+      "expr": "product_brand",
+      "type": "string",
+      "description": "Brand of the product on the line."
+    }
+  },
+  "metrics": {
+    "net_sales": {
+      "base": "line",
+      "agg": "sum",
+      "expr": "net_amount * rate_to_usd",
+      "filter": "order_status <> 'cancelled'",
+      "description": "Item sales after discounts, before refunds, in USD (cancelled orders excluded)."
+    },
+    "gross_sales": {
+      "base": "line",
+      "agg": "sum",
+      "expr": "gross_amount * rate_to_usd",
+      "filter": "order_status <> 'cancelled'",
+      "description": "List price times quantity, before discounts, in USD (cancelled orders excluded)."
+    },
+    "net_revenue": {
+      "base": "line",
+      "agg": "sum",
+      "expr": "(net_amount - refunded) * rate_to_usd",
+      "filter": "order_status <> 'cancelled'",
+      "description": "Item sales after discounts and after refunds (refunds summed per line first), in USD (cancelled orders excluded)."
+    },
+    "avg_net_sales_per_line": {
+      "base": "line",
+      "agg": "avg",
+      "expr": "net_amount * rate_to_usd",
+      "filter": "order_status <> 'cancelled'",
+      "description": "Average net sales per order line, before refunds, in USD (cancelled orders excluded)."
+    },
+    "shipping_revenue": {
+      "base": "order",
+      "agg": "sum",
+      "expr": "shipping_fee * rate_to_usd",
+      "filter": "order_status <> 'cancelled'",
+      "description": "Shipping fees, counted once per order, in USD (cancelled orders excluded)."
+    },
+    "order_count": {
+      "base": "order",
+      "agg": "count",
+      "expr": "*",
+      "description": "Number of orders, all statuses including cancelled."
+    }
+  }
+}

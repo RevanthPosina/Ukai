@@ -84,6 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("event_id")
     p = sub.add_parser("why", parents=[prov], help="which events invalidated a query's answer")
     p.add_argument("query_id")
+    p = sub.add_parser(
+        "explain-answer",
+        parents=[prov],
+        help="plain-language explanation of a semantic answer, checked against the model",
+    )
+    p.add_argument("query_id")
+    p.add_argument("--model", required=True, metavar="PATH", help="semantic model JSON")
     p = sub.add_parser("events", parents=[prov], help="show the write-event log")
     p.add_argument("--tail", type=int, default=20, metavar="N")
     p = sub.add_parser("graph", help="provenance graph tools")
@@ -91,10 +98,16 @@ def build_parser() -> argparse.ArgumentParser:
     q = gsub.add_parser("export", parents=[prov], help="write nodes.parquet and edges.parquet")
     q.add_argument("dir")
 
-    p = sub.add_parser("mcp", help="serve the MCP tools over stdio on a DuckLake")
-    p.add_argument("--lake", required=True, metavar="ROOT", help="DuckLake root folder")
+    p = sub.add_parser("mcp", help="serve the MCP tools over stdio on a DuckLake or a DuckDB file")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--lake", metavar="ROOT", help="DuckLake root folder")
+    src.add_argument("--db", metavar="FILE", help="plain DuckDB file")
     p.add_argument("--agent", default="mcp", metavar="ID")
-    p.add_argument("--state", default=None, help="state dir (default: <lake>/state)")
+    p.add_argument(
+        "--state", default=None, help="state dir (default: <lake>/state or <FILE>.state)"
+    )
+    p.add_argument("--semantic", default=None, metavar="PATH", help="semantic model JSON")
+    p.add_argument("--catalog", default=None, metavar="PATH", help="governed catalog JSON")
 
     p = sub.add_parser("lake", help="manage a DuckLake")
     lsub = p.add_subparsers(dest="lake_cmd", required=True)
@@ -108,6 +121,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--offline", action="store_true", help="SIMULATED agents in act 1; no API key")
     p.add_argument(
         "--max-usd", type=float, default=0.10, help="LLM spend cap (default: %(default)s)"
+    )
+    p.add_argument("--pace", type=float, default=1.0, help="pause multiplier; 0 = no pauses")
+
+    p = sub.add_parser(
+        "demo-commerce",
+        help="semantic layer walkthrough on a commerce database (no LLM calls)",
+    )
+    p.add_argument(
+        "--db", default=None, metavar="FILE", help="commerce DuckDB file (never written)"
     )
     p.add_argument("--pace", type=float, default=1.0, help="pause multiplier; 0 = no pauses")
     return ap
@@ -243,6 +265,36 @@ def _state_dir(args: argparse.Namespace) -> Path:
     return Path(args.lake) / "state" if args.lake else Path(_name.STATE_DIR_DEFAULT)
 
 
+def _cmd_explain_answer(args) -> int:
+    """Explain a semantic answer from its query-log row. Exit 1 on an unknown id, a row that
+    was not a semantic query, or an unreadable model."""
+    from ukaidb.engine.provenance import Provenance
+    from ukaidb.engine.semantic import SemanticModel, explain_answer
+
+    def fail(code: str, msg: str, hint: str | None = None) -> int:
+        if args.json:
+            print(_dump({"error": {"code": code, "message": msg, "hint": hint}}))
+        else:
+            print(f"error: {msg}" + (f" (hint: {hint})" if hint else ""), file=sys.stderr)
+        return 1
+
+    try:
+        model = SemanticModel.load(args.model)
+    except (OSError, ValueError) as e:
+        return fail("bad_model", f"cannot load model {args.model}: {e}")
+    g = Provenance.from_state_dir(_state_dir(args))
+    try:
+        row = g.query_row(args.query_id)
+    except KeyError:
+        return fail("unknown_id", f"unknown query id {args.query_id}")
+    try:
+        text = explain_answer(model, row, provenance=g)
+    except UkaiError as e:
+        return fail(e.code, e.message, e.hint)
+    print(_dump({"query_id": args.query_id, "explanation": text}) if args.json else text)
+    return 0
+
+
 def _cmd_prov(args) -> int:
     """lineage / impact / why / events / graph export, from the logs in the state dir."""
     from ukaidb.engine.events import read_jsonl
@@ -368,17 +420,38 @@ def _cmd_stats(args) -> int:
 
 
 def _cmd_mcp(args) -> int:
-    from ukaidb.backend.ducklake import DuckLakeBackend
     from ukaidb.engine.api import AgentEngine
+    from ukaidb.engine.guards import Catalog
+    from ukaidb.engine.semantic import SemanticModel
     from ukaidb.server.mcp import serve_stdio
 
-    root = Path(args.lake)
-    if not (root / "meta.ducklake").exists():
-        print(f"error: no lake at {root}; run `{_name.CLI} lake init`", file=sys.stderr)
-        return 1
-    engine = AgentEngine(DuckLakeBackend(root), state_dir=args.state or root / "state")
     try:
-        serve_stdio(engine, args.agent)
+        semantic = SemanticModel.load(args.semantic) if args.semantic else None
+        catalog = Catalog.load(args.catalog) if args.catalog else None
+    except (OSError, ValueError, KeyError) as e:
+        print(f"error: cannot load model or catalog: {e}", file=sys.stderr)
+        return 1
+    if args.lake:
+        from ukaidb.backend.ducklake import DuckLakeBackend
+
+        root = Path(args.lake)
+        if not (root / "meta.ducklake").exists():
+            print(f"error: no lake at {root}; run `{_name.CLI} lake init`", file=sys.stderr)
+            return 1
+        backend: Any = DuckLakeBackend(root)
+        state = args.state or root / "state"
+    else:
+        from ukaidb.backend.duckdb import DuckDBBackend
+
+        db = Path(args.db)
+        if not db.is_file():
+            print(f"error: no database at {db}", file=sys.stderr)
+            return 1
+        backend = DuckDBBackend(str(db))
+        state = args.state or db.with_name(db.name + ".state")
+    engine = AgentEngine(backend, state_dir=state)
+    try:
+        serve_stdio(engine, args.agent, semantic=semantic, catalog=catalog)
     finally:
         engine.close()
     return 0
@@ -426,6 +499,13 @@ def _cmd_demo(args) -> int:
     )
 
 
+def _cmd_demo_commerce(args) -> int:
+    from ukaidb.server.demo import Out
+    from ukaidb.server.demo_commerce import run_demo
+
+    return run_demo(args.db, pace=args.pace, out=Out(pace=args.pace))
+
+
 _HANDLERS = {
     "init": _cmd_init,
     "run": _cmd_run,
@@ -442,10 +522,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd in ("lineage", "impact", "why", "events", "graph"):
             return _cmd_prov(args)
+        if args.cmd == "explain-answer":
+            return _cmd_explain_answer(args)
         if args.cmd == "stats":
             return _cmd_stats(args)
-        if args.cmd in ("mcp", "lake", "demo"):
-            return {"mcp": _cmd_mcp, "lake": _cmd_lake, "demo": _cmd_demo}[args.cmd](args)
+        if args.cmd in ("mcp", "lake", "demo", "demo-commerce"):
+            handlers = {
+                "mcp": _cmd_mcp,
+                "lake": _cmd_lake,
+                "demo": _cmd_demo,
+                "demo-commerce": _cmd_demo_commerce,
+            }
+            return handlers[args.cmd](args)
         engine = _make_engine(args)
         return _HANDLERS[args.cmd](engine, args)
     except UkaiError as e:

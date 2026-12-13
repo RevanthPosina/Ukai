@@ -1,6 +1,6 @@
 """Phase 7 acceptance tests: write-event log and provenance graph.
 
-Contract: docs/phase7_plan.md and docs/DECISIONS.md "Phase 7 contracts".
+Contract: docs/history/phase7_plan.md and docs/DECISIONS.md "Phase 7 contracts".
 """
 
 from __future__ import annotations

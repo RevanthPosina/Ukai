@@ -2,6 +2,8 @@
 
 Every number here has the command that produced it. Label: SIMULATED or REAL.
 
+> **Path note (2026-12-13):** the earlier study modules moved from `ukaidb.bench.<name>` to `ukaidb.bench.legacy.<name>` (replay, engine_replay, stash_replay, subplans, provenance_scale, layout, overhead, branchbench), and old plans and transcripts moved to `docs/history/`. Commands below were updated to the new paths; no result was re-run or changed. `python -m ukaidb.bench <subcommand>` commands are unchanged.
+
 ## Phase 1 (2026-11-17): correctness, not performance
 
 Machine: Apple Silicon Mac laptop, DuckDB 2.0.0, Python 3.12. Data: SIMULATED (`ukaidb.bench.synthetic`).
@@ -150,7 +152,7 @@ Reading:
 ## Derivation-cache replay study (2026-11-18): offline, no LLM calls
 
 Command: `uv run python -m ukaidb.bench replay --run data/runs/20261118-104314-69bb --condition A,B` (replays the real 10-attempt Haiku logs; $0).
-Rule (bench/replay.py): Q is answered from an earlier cached C when both have the same FROM/WHERE/GROUP BY/HAVING (canonicalized, positional refs resolved, date-part synonyms normalized) and Q's columns are a subset of C's (renames allowed), with a compatible ORDER BY/LIMIT (Q's LIMIT <= C's on the same order). The derived result is computed from C's stored Arrow result and verified against Q's real result.
+Rule (bench/legacy/replay.py): Q is answered from an earlier cached C when both have the same FROM/WHERE/GROUP BY/HAVING (canonicalized, positional refs resolved, date-part synonyms normalized) and Q's columns are a subset of C's (renames allowed), with a compatible ORDER BY/LIMIT (Q's LIMIT <= C's on the same order). The derived result is computed from C's stored Arrow result and verified against Q's real result.
 
 | replayed stream | queries | exact hits | derived hits (ok / tie / wrong) | miss | rows saved by exact | extra rows saved by derived | total rows |
 |---|---|---|---|---|---|---|---|
@@ -166,7 +168,7 @@ Reading:
 ## Riskier derivation rules: filter and roll-up (2026-11-18): offline replay, no LLM calls
 
 Command: `uv run python -m ukaidb.bench replay --run data/runs/20261118-104314-69bb --condition A,B`.
-Rules added to bench/replay.py, verified per rule against the real results (rel tol 1e-9 for project/filter, 1e-6 for re-aggregated values):
+Rules added to bench/legacy/replay.py, verified per rule against the real results (rel tol 1e-9 for project/filter, 1e-6 for re-aggregated values):
 - filter: Q's WHERE = C's WHERE plus extra conjuncts that touch only C's output columns (group keys if C is aggregated).
 - rollup: Q groups by a subset of C's keys; count/sum/min/max re-aggregate, avg = sum/count(x); count(DISTINCT), median and expressions over aggregates are not derivable.
 - filter+rollup: both.
@@ -245,7 +247,7 @@ Scan rows are summed over executed queries only; derived queries scan nothing. S
 
 ## Phase 4b: sorted layout (2026-11-18, offline, $0, REAL logged SQL)
 
-Command: `uv run python -m ukaidb.bench.layout --runs data/runs/20261118-104314-69bb data/runs/20261117-235849-7f7a data/runs/20261118-094808-8fd8 data/runs/20261118-102057-f2d8 --repeats 5`. Builds data/layout_sorted.duckdb (taxi ordered by pickup_at, hits by eventtime) and times all 110 distinct successful SQL statements from those runs' condition-A logs on both databases (median of 5 after a warm-up).
+Command: `uv run python -m ukaidb.bench.legacy.layout --runs data/runs/20261118-104314-69bb data/runs/20261117-235849-7f7a data/runs/20261118-094808-8fd8 data/runs/20261118-102057-f2d8 --repeats 5`. Builds data/layout_sorted.duckdb (taxi ordered by pickup_at, hits by eventtime) and times all 110 distinct successful SQL statements from those runs' condition-A logs on both databases (median of 5 after a warm-up).
 
 | query group | n | original total | sorted total | change | median per-query ratio |
 |---|---|---|---|---|---|
@@ -279,7 +281,7 @@ Reading:
 
 ## Phase 5: pinned pools on DuckLake, microbenchmark (2026-11-18)
 
-Command: `uv run python -m ukaidb.bench.branchbench --root data/lake_bench --source data/real.duckdb`. Data REAL (taxi, 9,554,778 rows), timings REAL wall-clock medians on one laptop through the AgentEngine API (cache disabled). Read query: `SELECT pu_location_id, count(*), sum(total_amount) FROM taxi GROUP BY 1`. Each nesting level deletes 1,000 rows and appends 1,000. Each live pool has a 1,000-row delete and a 1,000-row append.
+Command: `uv run python -m ukaidb.bench.legacy.branchbench --root data/lake_bench --source data/real.duckdb`. Data REAL (taxi, 9,554,778 rows), timings REAL wall-clock medians on one laptop through the AgentEngine API (cache disabled). Read query: `SELECT pu_location_id, count(*), sum(total_amount) FROM taxi GROUP BY 1`. Each nesting level deletes 1,000 rows and appends 1,000. Each live pool has a 1,000-row delete and a 1,000-row append.
 
 | measurement | result | note |
 |---|---|---|
@@ -310,8 +312,8 @@ Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (claude-haik
 
 | attempt | turns | $ | tools used | outcome | transcript |
 |---|---|---|---|---|---|
-| 1 | 11 | 0.0105 | 8 of 9 (no merge_pool) | Agent discarded the cleanup pool instead of the scratch pool, so there was nothing to merge; it reported its own mistake. Main stayed unchanged (115,895 negative trips), so pool isolation contained the error. | docs/mcp_session_attempt1.md |
-| 2 | 12 | 0.0112 | 9 of 9 | Cleanup merged: main went from 115,895 negative-fare trips to 0; diff showed 115,895 removed, 0 added. | docs/mcp_session_9tools.md |
+| 1 | 11 | 0.0105 | 8 of 9 (no merge_pool) | Agent discarded the cleanup pool instead of the scratch pool, so there was nothing to merge; it reported its own mistake. Main stayed unchanged (115,895 negative trips), so pool isolation contained the error. | docs/history/mcp_session_attempt1.md |
+| 2 | 12 | 0.0112 | 9 of 9 | Cleanup merged: main went from 115,895 negative-fare trips to 0; diff showed 115,895 removed, 0 added. | docs/history/mcp_session_9tools.md |
 
 Both attempts are reported; attempt 2 was a plain re-run with no prompt changes.
 
@@ -349,7 +351,7 @@ Reading:
 
 ## Phase 6 engine overhead vs plain DuckDB (2026-11-18, offline, $0, idle machine)
 
-Command: `uv run python -m ukaidb.bench.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Each of the 228 distinct agent SQL statements from the A logs is run through raw DuckDB and through AgentEngine with reuse off (safety check, fingerprint, explain, admission, profiling, logging).
+Command: `uv run python -m ukaidb.bench.legacy.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Each of the 228 distinct agent SQL statements from the A logs is run through raw DuckDB and through AgentEngine with reuse off (safety check, fingerprint, explain, admission, profiling, logging).
 
 | phase | queries | raw total | engine total | added per query: median / p90 / max | relative |
 |---|---|---|---|---|---|
@@ -369,15 +371,15 @@ The demo's act 1 now uses O10 with 6 agents because its SQL converges and the re
 ## Phase 7 provenance graph (2026-11-18)
 
 ### Scale (offline, $0)
-Command: `uv run python -m ukaidb.bench.provenance_scale --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6`. One graph per condition/seed log (18 logs, 2,214 query rows in all, 110-139 rows per log), built from the query log alone, since these runs predate the event log. Worst case across the 18 logs: graph build 0.3-0.4 ms median, lineage 0.0023 ms median (p99 0.013 ms), impact-style traversal 0.047 ms median (p99 0.072 ms). These graphs are small (about 130 queries each); larger logs were not measured.
+Command: `uv run python -m ukaidb.bench.legacy.provenance_scale --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6`. One graph per condition/seed log (18 logs, 2,214 query rows in all, 110-139 rows per log), built from the query log alone, since these runs predate the event log. Worst case across the 18 logs: graph build 0.3-0.4 ms median, lineage 0.0023 ms median (p99 0.013 ms), impact-style traversal 0.047 ms median (p99 0.072 ms). These graphs are small (about 130 queries each); larger logs were not measured.
 
 ### Live MCP sessions with explain_result (REAL model, about $0.01 each)
 Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (the task now has a 10th step: explain the step-3 result after the merge).
 
 | run | lake state | tools | outcome | transcript |
 |---|---|---|---|---|
-| 1 ($0.0093) | already cleaned by the earlier 9-tool session | 10 of 10 | Delete and merge changed 0 rows; explain_result correctly reported the step-3 result still current (why_invalidated empty). | docs/mcp_session_clean_lake.md |
-| 2 ($0.0097) | rebuilt fresh with `ukai lake init --force` | 10 of 10 | Main went from 115,895 negative trips to 0; explain_result reported the step-3 result stale, invalidated by the merge event, with lineage back to the original load event. | docs/mcp_session.md |
+| 1 ($0.0093) | already cleaned by the earlier 9-tool session | 10 of 10 | Delete and merge changed 0 rows; explain_result correctly reported the step-3 result still current (why_invalidated empty). | docs/history/mcp_session_clean_lake.md |
+| 2 ($0.0097) | rebuilt fresh with `ukai lake init --force` | 10 of 10 | Main went from 115,895 negative trips to 0; explain_result reported the step-3 result stale, invalidated by the merge event, with lineage back to the original load event. | docs/history/mcp_session.md |
 
 ## Phase 8D stash replay: per-shape stashed estimates vs the planner (2026-11-20, offline, $0, REAL logged workload)
 
@@ -398,7 +400,7 @@ Command: `uv run python -m ukaidb.bench stash-replay --runs data/runs/20261118-1
 
 ## Phase 8A cost of row-level conflict checks (2026-11-20, REAL data, REAL timings)
 
-- Command: `uv run python -m ukaidb.bench.branchbench --root data/lake_bench --source data/real.duckdb` (same as Phase 5).
+- Command: `uv run python -m ukaidb.bench.legacy.branchbench --root data/lake_bench --source data/real.duckdb` (same as Phase 5).
   - `merge_pool` (delete 1,000 + append 1,000 rows): 226.4 ms median of 3, vs 186 ms in Phase 5. Merge now also runs the row-level check.
   - The other rows are within noise of Phase 5: create_pool 60.6 ms; reads 31.9 ms on main, 46-48 ms in a pool, 312.0 ms eight levels deep; flat with 100 live pools.
 - Large case: an ad-hoc script on the same bench lake (one run, not part of branchbench).
@@ -407,7 +409,7 @@ Command: `uv run python -m ukaidb.bench stash-replay --runs data/runs/20261118-1
 
 ## Phase 8 re-check: engine overhead after 8A-8C (2026-11-21, offline, $0)
 
-Command: `uv run python -m ukaidb.bench.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Same 228 statements as Phase 6. Phase 8 changed the run() path only by sharing the derivation-pick code with explain and recording the single-flight leader id.
+Command: `uv run python -m ukaidb.bench.legacy.overhead --runs data/runs/20261118-124041-92b5 data/runs/20261118-125630-2ca6 --db data/real.duckdb --repeats 5`. Same 228 statements as Phase 6. Phase 8 changed the run() path only by sharing the derivation-pick code with explain and recording the single-flight leader id.
 
 | phase | raw total ms | engine total ms | added median / p90 / max ms | relative |
 |---|---|---|---|---|
@@ -424,12 +426,12 @@ After folding `estimate_cost` into `explain_query` (2026-11-21), the same measur
 
 Command: `uv run python -m ukaidb.agents.mcp_demo --lake data/lake` (claude-haiku-5-5, cap $0.10; data/lake rebuilt with `uv run ukai lake init --root data/lake --from data/real.duckdb --force` before each run). Credentials came from an `ant auth login` profile. Before these runs, the demo accepted only ANTHROPIC_API_KEY; it now uses the bench's credential check (commit 8f04e6f).
 
-- **Run 1** ([transcript](mcp_session_12tools_bare_ids.md)): 12 turns, 133,453 input / 1,519 output tokens, $0.0141. All 12 tools used, in task order.
+- **Run 1** ([transcript](history/mcp_session_12tools_bare_ids.md)): 12 turns, 133,453 input / 1,519 output tokens, $0.0141. All 12 tools used, in task order.
   - `explain_query` estimated 1,910,955 rows; the query scanned 115,895.
   - The count was 115,895 before and 0 after, matching earlier sessions. `check_pool` reported mergeable with no conflicts; rebase and merge succeeded.
   - Gap found: `explain_result`'s `why_invalidated` returned bare event ids. The agent said the result was stale but only inferred that the event was the merge.
 - **Fix:** `why_invalidated` entries now include the event's kind, tables and ts, like the lineage `events`. Tested in `tests/test_mcp_tools.py`.
-- **Run 2** ([transcript](mcp_session.md)): 15 turns, $0.0168. All 12 tools used, same counts. The agent stated that the merge of cleanup into taxi invalidated its step-3 result, and listed the original load_table event as the lineage.
+- **Run 2** ([transcript](history/mcp_session.md)): 15 turns, $0.0168. All 12 tools used, same counts. The agent stated that the merge of cleanup into taxi invalidated its step-3 result, and listed the original load_table event as the lineage.
 - These two runs cost $0.031, bringing project LLM spend to about $3.21.
 
 ## Phase 9: metrics (semantic) layer, condition M vs D (2026-11-21): REAL agent, REAL data, 1 seed
@@ -453,7 +455,7 @@ M = D + a `metric` tool compiled from `src/ukaidb/bench/metrics.json` + one prom
 | LLM input tokens / solved | 88,059 | 111,368 (+26%) | 85,589 | 105,295 (+23%) |
 | LLM cost (USD, condition) | 0.108 | 0.130 | 0.106 | 0.123 |
 
-- **Decision (rule fixed in docs/phase9_plan.md): M does not help.** Rows scanned did not fall on either split; it rose 2% and 6%, far from the 20% bar. Held-out accuracy fell 5 points, more than the 2-point bar.
+- **Decision (rule fixed in docs/history/phase9_plan.md): M does not help.** Rows scanned did not fall on either split; it rose 2% and 6%, far from the 20% bar. Held-out accuracy fell 5 points, more than the 2-point bar.
 - **Cross-task reuse went from 0% to about 2.4%.** That's real but small. The tasks rarely share a grain and filters.
 - **Why scans didn't fall:** queries per attempt were already about 1.2, and D's cache and derivation already captured most within-task reuse. The canonical wide query must still execute once per grain, and it scans the whole filtered table, as the agents' own SQL did.
 - **The held-out accuracy drop is all on T12** (top 5 non-empty search phrases): M 3/10 vs D 8/10.
@@ -462,3 +464,176 @@ M = D + a `metric` tool compiled from `src/ukaidb/bench/metrics.json` + one prom
   - D's two T12 failures were the same copy errors. So this is mostly model transcription noise, which 1 seed can't separate from the condition. The rule is applied as written anyway.
 - **Cost of the tool:** its definition is 2,621 characters, which explains most of the +23-26% in input tokens per solved task.
 - Project LLM spend after these runs: about $3.68 of the $5 cap.
+
+## Phase 10 dev run: condition D on Contoso commerce, full catalog (2026-12-12): REAL agent, REAL base data with planted traps, 1 seed
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition D --split dev --seeds 1 --attempts 5 --save-transcripts --db data/commerce.duckdb --tasks src/ukaidb/bench/commerce_tasks.json --catalog src/ukaidb/bench/commerce_catalog.json --out data/runs --max-usd 0.15` (run dir `data/runs/20261212-182148-736e`). The estimator said $0.27; actual LLM spend was $0.0956.
+
+Data: Contoso V2 `parquet-100k` (33,644 real orders from Jul 2023 to Jun 2025), with the Phase 10 trap overlay. Built by `python -m ukaidb.bench.commerce --base data/raw/contoso/parquet --db data/commerce.duckdb`. Dev split = 8 trap tasks (one each, T1-T8) + 2 controls, 5 attempts each.
+
+| metric | D |
+|---|---|
+| attempt success (all tasks) | 50/50 (100%) |
+| trap-task accuracy, every trap T1-T8 | 100% |
+| control accuracy | 100% |
+| queries / attempt | 1.58 |
+| LLM turns / solved task | 17.4 |
+| LLM input tokens / solved task | 69,474 |
+
+- **Ceiling.** With the full catalog in `get_schema` (7,102 characters), Haiku avoided every planted trap in every attempt.
+- **The transcripts confirm it is real, not loose grading.** The final SQL of the trap attempts applies the status filter, USD conversion, store-local dates and (where relevant) the as-of segment join and the fiscal calendar, as the reference does.
+- **Why:** the catalog's definitions don't just say what a business term means. They also warn against each SQL pitfall in words, for example "never sum [shipping_fee] after joining order_lines", "sum the refunds per line first" and "the column amount is deprecated". That is the documentation equivalent of the taxi tasks spelling their definitions out in the question.
+- **Consequence for the pre-registered rule:** with D at 100%, condition G can't gain the required 15 points on this catalog. The held-out D vs G run was **not** started.
+- Project LLM spend after this run: about $3.78 of the $5 cap.
+
+## Phase 10 dev run: condition D on Contoso commerce, lean catalog (2026-12-12): REAL agent, REAL base data with planted traps, 1 seed
+
+This condition was added after the full-catalog run hit its ceiling (see the addendum in `docs/phase10_plan.md`, committed in `fdb4766` before this run).
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition D --split dev --seeds 1 --attempts 5 --save-transcripts --db data/commerce.duckdb --tasks src/ukaidb/bench/commerce_tasks.json --catalog src/ukaidb/bench/commerce_catalog_lean.json --out data/runs --max-usd 0.12` (run dir `data/runs/20261212-192054-4d25`). LLM spend was $0.1234; the cap is checked between agent calls, so the last call went slightly over.
+
+**The budget cap cut this run short.** Of 50 planned attempts, 11 never started, and 4 started but were stopped by the cap before submitting. The harness reports the 4 stopped attempts as failures; the 11 never-started ones are excluded. The never-started attempts fall on the later tasks (T4-T7 and the second control).
+
+| | value |
+|---|---|
+| trap accuracy, as reported (budget stops counted as wrong) | 18/30 = 60% |
+| trap accuracy, submitted answers only | 18/26 = 69% |
+| trap accuracy, best case (every unrun or stopped trap attempt counted as correct) | 32/40 = 80% |
+| control accuracy | 9/9 = 100% |
+| queries per attempt | 3.56 (1.58 with the full catalog) |
+| LLM input tokens per solved task | 95,310 (69,474 with the full catalog) |
+
+Per trap, correct over submitted: T1 4/4, T2 3/4, T3 4/4, T4 2/2, T5 0/3, T6 1/3, T7 1/2, T8 3/4.
+
+**Wrong submitted answers (8).** Error analysis from `transcripts.jsonl`, with the guards run offline against the lean catalog's rules on each attempt's last query:
+- T5 (segment at order time), 3 wrong: 0/3 correct. In 2 of them a guard fired on the final SQL (`deprecated_column` in one, `fanout` in the other).
+- T6 (fiscal year), 2 wrong. On one of them `deprecated_column` fired on the final SQL.
+- T7 (store-local day), 1 wrong; `deprecated_column` fired on the final SQL.
+- T8 (deprecated `amount`), 1 wrong; `deprecated_column` fired on the final SQL.
+- T2 (refund fan-out), 1 wrong, off by 0.17%. No guard fired on the final SQL.
+
+So a guard fired on the submitted SQL of 5 of the 8 wrong answers. The wrong answers that read `amount` were partly caused by the lean description ("Line amount."), which is exactly the T8 trap.
+
+**Pre-registered go/no-go: GO.** The rule is "continue only if lean-D dev trap accuracy ≤ 85%". The result is 60% as reported, and still 80% in the best case for D. **Guards on correct answers.** Of 27 correct attempts, a guard fired on the last query of 3:
+- **Two are true warnings that didn't change the answer.** `deprecated_column` fired twice on queries that read `amount` but didn't compute the answer from it: one selected it in a CTE, the other was an exploratory `amount/net_amount` comparison.
+- **One is a false alarm on correct SQL.** `fanout` fired on a diagnostic column, `sum(CASE WHEN <orders/stores condition> THEN 1 ELSE 0 END)` at line grain, which counts lines on purpose.
+
+The guards are **not** changed: tuning them on dev data would leak into the held-out comparison, and the false-alarm rate is a reported metric. Caveat for this analysis: "last query" is a proxy for "the query the answer came from".
+
+Project LLM spend after this run: about $3.90 of the $5 cap.
+
+## Phase 10 held-out run: D vs G on Contoso commerce, lean catalog (2026-12-12): REAL agent, REAL base data with planted traps, 1 seed
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition D,G --split heldout --seeds 1 --attempts 3 --save-transcripts --db data/commerce.duckdb --tasks src/ukaidb/bench/commerce_tasks.json --catalog src/ukaidb/bench/commerce_catalog_lean.json --out data/runs --max-usd 0.45` (run dir `data/runs/20261212-192614-d332`). LLM spend $0.3853, under the cap. All 66 attempts per condition ran and submitted an answer, none skipped. The guards are unchanged since the dev run; the attempt count and budget were amended before the run (`3606d00`).
+
+22 held-out tasks (16 trap tasks, 6 controls) × 3 attempts per condition.
+
+| metric | D | G | pre-registered bar | met? |
+|---|---|---|---|---|
+| trap accuracy | 37/48 = 77.1% | 44/48 = 91.7% | G − D ≥ +15 points | **no (+14.6)** |
+| control accuracy | 18/18 = 100% | 18/18 = 100% | within 2 points | yes |
+| guard ms, median | n/a | 0.39 | ≤ 5 | yes |
+| LLM input tokens / solved task | 66,434 | 58,274 | ≤ +25% | yes (−12%) |
+| queries / attempt | 3.56 | 3.06 | | |
+| LLM cost | $0.209 | $0.176 | | |
+
+**Pre-registered decision: NOT MET.** G improved held-out trap accuracy by 14.6 points, against a bar of 15. That is 7 more correct attempts out of 48, from one seed. The other three criteria were met.
+
+Per trap (D → G): T1 100 → 100, T2 100 → 50, T3 67 → 83, T4 50 → 100, T5 83 → 100, T6 83 → 100, T7 50 → 100, T8 83 → 100.
+
+**G's wrong answers (4).** All are explained in the transcripts:
+- C-T2-2, all 3 attempts. The agent computed both calendar-2024 and fiscal-2024 revenue and submitted the fiscal-year figure, for a question that asks about "2024 sales". No guard fired on the query it submitted, so this is an interpretation choice, not a guard effect. It is reported as is and **not** excluded after the fact.
+- C-T3-3, 1 attempt: a row is missing from the submission.
+
+**Guard warnings.** The guard flagged every one of G's wrong attempts (it fired at least once during each).
+
+The reported false-alarm rate is high: 64.5% of correct G attempts got a warning at some point. Breakdown over the 62 correct attempts:
+- Most of these warnings were on exploratory or profiling queries. They read `amount` (deprecated_column in 30 attempts), sum before filtering on status (required_filter in 16), or mix currencies (currency_mix in 12). The warnings are accurate for those queries, but not for the answer.
+- On the **last** query, 9 of 62 correct attempts (14.5%) were flagged: 8 `fanout` and 1 `deprecated_column`. The fanout ones include intentional line counts at line grain, such as `count(p.product_key)` after joining `order_lines`. These are real false alarms.
+
+**Reading.** With business-definition-only docs, the guards moved trap accuracy from 77% to 92%, with fewer tokens and queries, but just missed the +15-point bar set in advance. Next steps (not run):
+- more seeds or attempts, to tighten the estimate
+- making the fanout check silent on counts of the "one" side (a guard change, which needs a fresh dev/held-out cycle)
+
+Project LLM spend after this run: about $4.29 of the $5 cap.
+
+## Phase 11 held-out run: condition L (semantic layer) on Contoso commerce, lean catalog (2026-12-12): REAL agent, REAL base data with planted traps, 1 seed
+
+Command: `uv run python -m ukaidb.bench run --agent claude --model claude-haiku-5-5 --condition L --split heldout --seeds 1 --attempts 3 --save-transcripts --db data/commerce.duckdb --tasks src/ukaidb/bench/commerce_tasks.json --catalog src/ukaidb/bench/commerce_catalog_lean.json --semantic src/ukaidb/bench/commerce_semantic.json --out data/runs --max-usd 0.25` (run dir `data/runs/20261212-201856-0fcc`). LLM spend: $0.1455. All 66 attempts ran; none were skipped.
+
+The rule was pre-registered in `docs/phase11_plan.md` (commit `3521ba3`) before the run. **This is a cross-run comparison:** D and G come from the held-out lean run `20261212-192614-d332`, with the same tasks, model, catalog and attempts, run earlier the same day.
+
+| metric | D | G | L | L's bar | met? |
+|---|---|---|---|---|---|
+| trap accuracy | 37/48 = 77.1% | 44/48 = 91.7% | **48/48 = 100%** | ≥ 92.1% | yes |
+| control accuracy | 18/18 | 18/18 | **18/18** | 18/18 | yes |
+| LLM input tokens / solved task | 66,434 | 58,274 | **56,091** | ≤ 83,043 | yes (−16% vs D) |
+| LLM output tokens / solved task | 5,698 | 5,150 | 2,013 | | |
+| LLM turns / solved task | 15.2 | 13.9 | 10.6 | | |
+| queries / attempt | 3.56 | 3.06 | 1.59 | | |
+| LLM cost | $0.209 | $0.176 | $0.146 | | |
+
+**Pre-registered decision: PASSED.** Every trap was answered correctly in every attempt (T1-T8 all 100%).
+
+**How agents used the layer** (from `transcripts.jsonl`):
+- **Adoption:** 72.7% of all attempts used `query_metrics`. That is all 48 trap attempts (100%) and none of the 18 control attempts.
+- **Controls:** all used raw SQL and all were correct. This includes the one control the model covers (C-N-8, order counts by status), which agents answered with raw SQL.
+- **Where answers came from:** 13 trap attempts submitted straight from `query_metrics`. In 35, the agent ran raw SQL after its last `query_metrics` call, mostly to sanity-check (status counts, rate coverage). In 30 of those 35 the submitted answer equals the `query_metrics` rows exactly. Every one of the 48 was graded correct.
+- The guard false-alarm rate (30.3% of correct attempts warned) comes from those raw verification queries. `query_metrics` output never carries guard checks.
+
+**Caveats:**
+- One seed, one model, and a cross-run comparison.
+- The model covers every trap task by design, and the 24 expressible tasks were checked offline against the reference SQL before the run. So this measures whether agents *adopt* a governed layer when it fits the question, and whether they fall back correctly when it doesn't. It doesn't measure accuracy on questions the model was not built for.
+- The model's `describe()` text (definitions plus grain rules) is part of what L shows the agent.
+
+Project LLM spend after this run: about $4.43 of the $5 cap.
+
+## Phase 12B re-analysis: fixture replay of every saved Phase 10/11 answer (2026-12-12): offline, $0, REAL saved transcripts
+
+This is a re-analysis of runs already paid for. **It doesn't change any pre-registered result above.**
+
+Command (per run dir): `uv run python -m ukaidb.bench.fixture_replay data/runs/<run>`. It writes `regrade.json` in the run dir.
+
+**Method:**
+- Every attempt's answer is traced to the query that produced it: the latest successful query whose result, with the columns the agent copied, matches the submitted answer.
+- That query is replayed on 5 generated fixture datasets (seeds 1-5, 2,000 orders each), where every trap task's naive SQL is known to fail on at least one of them. On each fixture it is graded against the reference SQL with the same checker and tolerances.
+- **correct**: right on the real data and on all 5 fixtures. **lucky**: right on the real data, wrong on at least one fixture. **wrong**: wrong on the real data. **unreplayable**: no source query found.
+
+| run | condition | correct | lucky | wrong | unreplayable |
+|---|---|---|---|---|---|
+| full catalog, dev (`20261212-182148-736e`) | D | 49 | 0 | 0 | 1 |
+| lean catalog, dev (`20261212-192054-4d25`) | D | 27 | 0 | 12 | 0 |
+| lean catalog, held-out (`20261212-192614-d332`) | D | 53 | 2 | 11 | 0 |
+| lean catalog, held-out (`20261212-192614-d332`) | G | 58 | 4 | 4 | 0 |
+| lean catalog, held-out (`20261212-201856-0fcc`) | L | **66** | **0** | 0 | 0 |
+
+**The 6 lucky answers** (D: C-T2-3, C-T7-2; G: C-T1-2, C-T1-3, C-T2-3, C-T7-2):
+- Four convert to store-local time without first declaring the stored timestamp UTC, e.g. `timezone(s.tz, o.order_ts)` instead of `timezone(s.tz, timezone('UTC', o.order_ts))`, or by taking the rate date from a converted timestamp. On the real data this happened not to change the answer; on 2-4 of the 5 fixtures it does.
+- One (G C-T1-3) fails on 1 of 5 fixtures. The cause is not established.
+- One (C-T7-2, single-day windows) is right in total but not on every day of the window across fixtures.
+
+**Unreplayable:** the 1 in the full-catalog run (C-T7-1) had no query whose result matched the submitted answer.
+
+**Reading:**
+- On held-out trap tasks, "right for the right reasons" is 53/66 for D and 58/66 for G, against 66/66 for the semantic layer. Lucky answers are rare (2-4 per condition), but they exist only where agents wrote raw SQL.
+- The time-zone mistake is the one the Phase 10 isolation rule hid: no order within 14 hours of a month boundary in the real data.
+
+**Correction during this analysis:** the first re-grade used "the agent's last successful query" as the answer source. It graded 44/66 of the semantic-layer attempts "lucky", because agents often finish with a check query. The rule was corrected (see `docs/DECISIONS.md`, Phase 12 contracts) before these numbers were recorded.
+
+## Phase 12A measurement: SQL errors in saved agent transcripts (2026-12-12): offline, $0, REAL saved transcripts
+
+Scope: all 287 attempts in the four Phase 10/11 run dirs above (D, G and L; full and lean catalogs). Each `run_query` call that returned `sql_error` was re-run through the Phase 12A classifier against `data/commerce.duckdb`. The script is a scratch analysis, so its counts are given here.
+
+| error class (new classifier) | count |
+|---|---|
+| syntax | 32, of which **27** are a stray trailing `"` ("unterminated quoted identifier") |
+| ambiguous_column | 5 |
+| type_error | 1 |
+| unknown_column | 1 |
+| unknown_table | 0 |
+| **total** | **39 (0.14 per attempt)** |
+
+**Reading:**
+- **Binding errors are rare for Haiku on this schema** (6 of 287 attempts), so the planned "turns lost to binding errors" before/after comparison has too few cases to measure. For the one unknown-column error, the new suggestions didn't include the name the agent used next.
+- **The dominant agent SQL error is a stray trailing double quote,** an artifact of passing SQL inside a JSON argument. Before 12A it got the generic hint "Fix the SQL syntax." It now gets a specific hint (added after this analysis; see `docs/DECISIONS.md`).
+- Whether that hint saves turns in live runs isn't measured; that would need a paid run.

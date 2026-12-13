@@ -18,6 +18,7 @@ CODES: dict[str, bool] = {
     "merge_conflict": True,  # main moved or a row conflicts; details has the report
     "sql_error": True,  # parse/bind/runtime error from the backend
     "bad_metric_request": False,  # unknown metric/dimension/field, bad op or value (see hint)
+    "bad_semantic_request": False,  # semantic-layer request refused before the engine (see hint)
 }
 
 

@@ -4,8 +4,9 @@ line), D (B + derivation) and M (D + the metric tool + one extra system-prompt l
 report metrics from the query logs.
 
 Layout: <out>/<run_id>/meta.json and <out>/<run_id>/<cond>/seed<k>/{query_log.jsonl,
-results/, records.jsonl, seed.json, metric_queries.json}. Everything the report needs is
-read back from disk.
+results/, records.jsonl, seed.json, metric_queries.json[, transcripts.jsonl]}. Everything the
+report needs is read back from disk. transcripts.jsonl (opt-in, --save-transcripts) holds one
+row per attempt in autopsy's generic JSONL import shape; the report never reads it.
 """
 
 from __future__ import annotations
@@ -33,7 +34,9 @@ from ukaidb.agents.claude_agent import (
 )
 from ukaidb.agents.tools import ToolBox
 from ukaidb.engine.api import AgentEngine
+from ukaidb.engine.guards import Catalog
 from ukaidb.engine.metrics import MetricDefs
+from ukaidb.engine.semantic import SemanticModel
 from ukaidb.engine.session import Budget
 
 BENCH_DIR = Path(__file__).parent
@@ -56,6 +59,8 @@ class ConditionSpec:
     system_extra: str | None  # appended to the system prompt; None keeps it byte-identical
     derive: bool = False  # derivation cache (Phase 4); off keeps A/B/S comparable to Phase 2-3
     metrics: bool = False  # ToolBox offers the `metric` tool (Phase 9)
+    guards: bool = False  # engine runs the semantic guards and shows checks (Phase 10)
+    semantic: bool = False  # ToolBox offers query_metrics and explain_answer (Phase 11)
 
 
 CONDITIONS: dict[str, ConditionSpec] = {
@@ -65,6 +70,10 @@ CONDITIONS: dict[str, ConditionSpec] = {
     "D": ConditionSpec(cache=True, scorecard=False, system_extra=None, derive=True),
     "M": ConditionSpec(
         cache=True, scorecard=False, system_extra=METRIC_PROMPT_LINE, derive=True, metrics=True
+    ),
+    "G": ConditionSpec(cache=True, scorecard=False, system_extra=None, derive=True, guards=True),
+    "L": ConditionSpec(
+        cache=True, scorecard=False, system_extra=None, derive=True, guards=True, semantic=True
     ),
 }
 
@@ -150,6 +159,7 @@ class TaskRecord:
     wall_s: float
     skipped: bool = False
     attempt: int = 0
+    receipt: dict | None = None  # ToolBox.receipt(), when a catalog is in play (Phase 10)
 
 
 def _call_solve(agent: Any, task: dict, toolbox: ToolBox) -> Any:
@@ -173,18 +183,26 @@ def run_seed(
     scorecard: bool = False,
     system_extra: str | None = None,
     metric_defs: MetricDefs | None = None,
+    save_transcripts: bool = False,
+    check: CheckFn | None = None,
+    catalog: Catalog | None = None,
+    semantic: SemanticModel | None = None,
 ) -> list[TaskRecord]:
     """Run all tasks for one seed on one shared engine with `workers` threads. Each task runs
-    `attempts` times concurrently (parallel attempts on the same task share the engine)."""
+    `attempts` times concurrently (parallel attempts on the same task share the engine).
+    With `save_transcripts`, also write transcripts.jsonl, grading each attempt with `check`
+    (default: the bench checker)."""
     order = [(t, i) for t in tasks for i in range(attempts)]
     random.Random(seed).shuffle(order)  # same order for A and B at a given seed
     records: list[TaskRecord] = []
     metric_ids: list[str] = []
+    transcripts: list[dict] = []
     mu = threading.Lock()
 
     def work(pair: tuple[dict, int]) -> None:
         task, attempt = pair
         tb: ToolBox | None = None
+        r: Any = None
         agent_id = f"{condition}-s{seed}-{task['id']}" + (f"-a{attempt}" if attempts > 1 else "")
         if meter is not None and meter.exceeded:
             rec = TaskRecord(
@@ -215,6 +233,8 @@ def run_seed(
                     task_id=task["id"],
                     scorecard=scorecard,
                     metrics=metric_defs,
+                    catalog=catalog,
+                    semantic=semantic,
                 )
                 agent = agent_factory()
                 if system_extra and hasattr(agent, "system_extra"):
@@ -235,6 +255,7 @@ def run_seed(
                     r.error,
                     time.perf_counter() - t0,
                     attempt=attempt,
+                    receipt=tb.receipt() if catalog is not None else None,
                 )
             except Exception as e:
                 rec = TaskRecord(
@@ -252,13 +273,21 @@ def run_seed(
                     f"{type(e).__name__}: {e}",
                     time.perf_counter() - t0,
                     attempt=attempt,
+                    receipt=tb.receipt() if catalog is not None and tb is not None else None,
                 )
             finally:
                 engine.close_session(session)
+        row = (
+            transcript_row(rec, task, r, check or default_check)
+            if save_transcripts and not rec.skipped
+            else None
+        )
         with mu:
             records.append(rec)
             if tb is not None:
                 metric_ids.extend(tb.metric_query_ids)
+            if row is not None:
+                transcripts.append(row)
 
     t0 = time.perf_counter()
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
@@ -269,10 +298,54 @@ def run_seed(
         for r in sorted(records, key=lambda r: (r.task_id, r.attempt)):
             f.write(json.dumps(asdict(r), default=str) + "\n")
     (seed_dir / "metric_queries.json").write_text(json.dumps(sorted(metric_ids)))
+    if save_transcripts:
+        with open(seed_dir / "transcripts.jsonl", "w") as f:
+            for row in sorted(transcripts, key=lambda t: t["id"]):
+                f.write(json.dumps(row, default=str) + "\n")
     (seed_dir / "seed.json").write_text(
         json.dumps({"wall_s": wall, "tasks": len(tasks), "attempts": attempts})
     )
     return records
+
+
+def transcript_row(rec: TaskRecord, task: dict, run: Any, check: CheckFn) -> dict[str, Any]:
+    """One attempt in autopsy's generic JSONL import shape: messages + task_id + passed.
+    `passed` is None (and outcome empty) when the checker cannot grade the task."""
+    passed: bool | None
+    if not rec.submitted:
+        passed, why = False, rec.error or f"not submitted ({rec.stop})"
+    else:
+        try:
+            v = check(task, rec.answer)
+            passed, why = bool(v.correct), str(v.reason)
+        except Exception as e:  # e.g. a --tasks override with no ground truth
+            passed, why = None, f"checker error: {type(e).__name__}: {e}"
+    model = getattr(run, "model", None) if run is not None else None
+    cost = _llm_cost(model, rec.input_tokens, rec.output_tokens) if model else None
+    return {
+        "id": rec.agent_id,
+        "task_id": rec.task_id,
+        "model": model or ("scripted" if getattr(run, "simulated", False) else "unknown"),
+        "agent": f"ukaidb-bench:{rec.condition}",
+        "passed": passed,
+        "outcome": "" if passed is None else ("pass" if passed else "fail"),
+        "grader_evidence": why,
+        "duration_ms": int(rec.wall_s * 1000),
+        "tokens_in": rec.input_tokens,
+        "tokens_out": rec.output_tokens,
+        "cost_usd": cost or 0.0,
+        "metadata": {
+            "condition": rec.condition,
+            "seed": rec.seed,
+            "attempt": rec.attempt,
+            "stop": rec.stop,
+            "queries": rec.queries,
+            "turns": rec.turns,
+            "answer": rec.answer,
+            "simulated": bool(getattr(run, "simulated", False)),
+        },
+        "messages": list(getattr(run, "transcript", None) or []),
+    }
 
 
 def run_benchmark(
@@ -293,13 +366,29 @@ def run_benchmark(
     extra_meta: dict | None = None,
     attempts: int = 1,
     metric_defs: MetricDefs | None = None,
+    save_transcripts: bool = False,
+    check: CheckFn | None = None,
+    catalog: Catalog | None = None,
+    semantic: SemanticModel | None = None,
 ) -> Path:
-    """`metric_defs` overrides the definitions for conditions with metrics=True; by default
-    bench/metrics.json is loaded against each such condition's own engine."""
+    """`semantic` (Phase 11) goes to the ToolBox of conditions with semantic=True and is
+    required by them. `catalog` (Phase 10) goes to every condition's ToolBox; conditions with
+    guards=True also turn the engine's guards on and require it. `save_transcripts` writes per-seed
+    transcripts.jsonl graded with `check` (default: the bench checker). `metric_defs`
+    overrides the definitions for conditions with metrics=True;
+    by default bench/metrics.json is loaded against each such condition's own engine."""
     conditions = list(conditions)
     unknown = [c for c in conditions if c not in CONDITIONS]
     if unknown:
         raise ValueError(f"unknown conditions {unknown}; known: {sorted(CONDITIONS)}")
+    needs = [c for c in conditions if CONDITIONS[c].semantic]
+    if needs and semantic is None:
+        raise ValueError(
+            f"conditions {needs} use the semantic layer and need a model (pass semantic=...)"
+        )
+    needs = [c for c in conditions if CONDITIONS[c].guards]
+    if needs and catalog is None:
+        raise ValueError(f"conditions {needs} use guards and need a catalog (pass catalog=...)")
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     run_dir = Path(out_dir) / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -318,6 +407,11 @@ def run_benchmark(
         "scorecard_shown": {c: CONDITIONS[c].scorecard for c in conditions},
         "derive": {c: CONDITIONS[c].derive for c in conditions},
         "metrics_shown": {c: CONDITIONS[c].metrics for c in conditions},
+        "guards": {c: CONDITIONS[c].guards for c in conditions},
+        "catalog_hash": catalog.hash if catalog is not None else None,
+        "semantic": {c: CONDITIONS[c].semantic for c in conditions},
+        "semantic_hash": semantic.hash if semantic is not None else None,
+        "transcripts": save_transcripts,
         "created": time.time(),
         **(extra_meta or {}),
     }
@@ -329,6 +423,8 @@ def run_benchmark(
             spec = CONDITIONS[cond]
             engine = engine_factory(seed_dir, spec.cache)
             engine.derive_enabled = spec.derive
+            if spec.guards:
+                engine.guards = catalog
             try:
                 defs = None
                 if spec.metrics:
@@ -348,6 +444,10 @@ def run_benchmark(
                     scorecard=spec.scorecard,
                     system_extra=spec.system_extra,
                     metric_defs=defs,
+                    save_transcripts=save_transcripts,
+                    check=check,
+                    catalog=catalog,
+                    semantic=semantic if spec.semantic else None,
                 )
             finally:
                 engine.close()
@@ -452,8 +552,105 @@ def metric_usage(log: list[dict], metric_ids: set[str], n_attempts: int) -> dict
     }
 
 
+def _rate(num: int, den: int) -> float | None:
+    return 100.0 * num / den if den else None
+
+
+def trap_metrics(graded: list[tuple[dict, bool]], tasks_by_id: dict[str, dict]) -> dict[str, Any]:
+    """Attempt-level accuracy on trap tasks vs controls (tasks with a `trap` field; trap
+    "none" marks a control). All None when no task carries a `trap` field."""
+    none: dict[str, Any] = {
+        "trap_accuracy_pct": None,
+        "control_accuracy_pct": None,
+        "trap_accuracy_by_trap": None,
+    }
+    if not any("trap" in t for t in tasks_by_id.values()):
+        return none
+    t_n = t_ok = c_n = c_ok = 0
+    by: dict[str, list[int]] = {}
+    for r, ok in graded:
+        trap = tasks_by_id.get(r["task_id"], {}).get("trap")
+        if trap is None:
+            continue
+        if trap == "none":
+            c_n += 1
+            c_ok += ok
+        else:
+            t_n += 1
+            t_ok += ok
+            n_ok = by.setdefault(trap, [0, 0])
+            n_ok[0] += 1
+            n_ok[1] += ok
+    return {
+        "trap_accuracy_pct": _rate(t_ok, t_n),
+        "control_accuracy_pct": _rate(c_ok, c_n),
+        "trap_accuracy_by_trap": {k: 100.0 * v[1] / v[0] for k, v in sorted(by.items())} or None,
+    }
+
+
+def guard_metrics(graded: list[tuple[dict, bool]], log: list[dict]) -> dict[str, float | None]:
+    """Attempt-level guard rates, joining attempts to log rows by agent_id. All None when no
+    log row carries checks (guards off)."""
+    if not any(r.get("checks") is not None for r in log):
+        return {
+            "guard_false_alarm_pct": None,
+            "guard_flagged_wrong_pct": None,
+            "guard_ms_median": None,
+        }
+    flagged: set[str] = set()
+    for r in log:
+        try:
+            if json.loads(r.get("checks") or "[]"):
+                flagged.add(str(r.get("agent_id")))
+        except (ValueError, TypeError):
+            continue
+    right = [r for r, ok in graded if ok]
+    wrong = [r for r, ok in graded if not ok]
+    ms = [r["guard_ms"] for r in log if r.get("guard_ms") is not None]
+    return {
+        "guard_false_alarm_pct": _rate(sum(r["agent_id"] in flagged for r in right), len(right)),
+        "guard_flagged_wrong_pct": _rate(sum(r["agent_id"] in flagged for r in wrong), len(wrong)),
+        "guard_ms_median": statistics.median(ms) if ms else None,
+    }
+
+
+def semantic_usage(
+    log: list[dict], attempt_ids: set[str], enabled: bool
+) -> dict[str, float | None]:
+    """semantic_adoption_pct: % of attempts with at least one successful query_metrics call (a
+    log row annotated kind=semantic that returned a result). semantic_only_pct: % of attempts
+    that used query_metrics and issued no other logged query (no run_query). Both None when the
+    condition has no semantic layer."""
+    if not enabled:
+        return {"semantic_adoption_pct": None, "semantic_only_pct": None}
+    used: set[str] = set()
+    raw: set[str] = set()
+    for r in log:
+        agent = str(r.get("agent_id"))
+        sem = False
+        if r.get("annotation"):
+            try:
+                sem = json.loads(r["annotation"]).get("kind") == "semantic"
+            except (ValueError, TypeError, AttributeError):
+                sem = False
+        if not sem:
+            raw.add(agent)
+        elif r.get("outcome") in _OK:
+            used.add(agent)
+    used &= attempt_ids
+    n = len(attempt_ids)
+    return {
+        "semantic_adoption_pct": _rate(len(used), n),
+        "semantic_only_pct": _rate(len(used - raw), n),
+    }
+
+
 def seed_metrics(
-    seed_dir: Path, tasks_by_id: dict[str, dict], check: CheckFn, model: str | None
+    seed_dir: Path,
+    tasks_by_id: dict[str, dict],
+    check: CheckFn,
+    model: str | None,
+    semantic: bool = False,
 ) -> dict[str, Any]:
     log = _read_jsonl(seed_dir / "query_log.jsonl")
     mq_path = seed_dir / "metric_queries.json"
@@ -465,6 +662,7 @@ def seed_metrics(
     multi = any(r.get("attempt", 0) > 0 for r in recs)
     verdicts: dict[str, dict] = {}
     n_correct = 0
+    graded: list[tuple[dict, bool]] = []
     for r in attempted:
         ok, why = False, "no answer submitted"
         if r["submitted"]:
@@ -474,6 +672,7 @@ def seed_metrics(
             except Exception as e:  # a malformed answer is wrong, not a crash
                 ok, why = False, f"checker error: {type(e).__name__}: {e}"
         n_correct += ok
+        graded.append((r, bool(ok)))
         prev = verdicts.get(r["task_id"])
         if prev is None or (ok and not prev["correct"]):
             verdicts[r["task_id"]] = {"correct": ok, "reason": why}
@@ -511,6 +710,9 @@ def seed_metrics(
         "cross_task_reuse_pct": cross_task_reuse_pct(log),
         **metric_usage(log, metric_ids, n_att),
         **warning_metrics(log),
+        **trap_metrics(graded, tasks_by_id),
+        **guard_metrics(graded, log),
+        **semantic_usage(log, {str(r["agent_id"]) for r in attempted}, semantic),
     }
     if multi:
         m["attempt_success_pct"] = 100.0 * n_correct / n_att if n_att else None
@@ -527,11 +729,26 @@ def seed_metrics(
     return m
 
 
+def _vals(per_seed: list[dict], key: str, trap: str) -> list[float]:
+    return [s[key][trap] for s in per_seed if (s.get(key) or {}).get(trap) is not None]
+
+
 def _agg(per_seed: list[dict]) -> tuple[dict, dict]:
     mean: dict[str, float | None] = {}
     sd: dict[str, float | None] = {}
     for k in per_seed[0]:
         if k == "per_task":
+            continue
+        if k == "trap_accuracy_by_trap":
+            traps = sorted({t for s in per_seed for t in (s.get(k) or {})})
+            mean[k] = {
+                t: statistics.fmean(x) for t in traps if (x := _vals(per_seed, k, t))
+            } or None
+            sd[k] = {
+                t: statistics.stdev(x) if len(x) > 1 else 0.0
+                for t in traps
+                if (x := _vals(per_seed, k, t))
+            } or None
             continue
         vals = [s[k] for s in per_seed if s.get(k) is not None]
         mean[k] = statistics.fmean(vals) if vals else None
@@ -561,7 +778,8 @@ def build_report(
     conds: dict[str, Any] = {}
     for cond in meta["conditions"]:
         dirs = sorted((run_dir / cond).glob("seed*"), key=lambda p: int(p.name[4:]))
-        per_seed = [seed_metrics(d, by_id, check, model) for d in dirs]
+        sem = bool((meta.get("semantic") or {}).get(cond))
+        per_seed = [seed_metrics(d, by_id, check, model, sem) for d in dirs]
         if not per_seed:
             continue
         mean, sd = _agg(per_seed)
@@ -593,6 +811,8 @@ _ROWS = [
     ("cross_task_reuse_pct", "cross-task reuse %"),
     ("metric_adoption_pct", "metric adoption %"),
     ("metric_query_pct", "metric queries %"),
+    ("semantic_adoption_pct", "semantic adoption % (attempts using query_metrics)"),
+    ("semantic_only_pct", "semantic-only % (query_metrics, no run_query)"),
     ("llm_input_tokens_per_solved", "LLM input tokens / solved"),
     ("llm_output_tokens_per_solved", "LLM output tokens / solved"),
     ("llm_turns_per_solved", "LLM turns / solved"),
@@ -600,6 +820,11 @@ _ROWS = [
     ("warnings_per_query", "warnings / query (mean count)"),
     ("warned_query_pct", "queries with any warning %"),
     ("warned_then_cleaner_pct", "warned queries followed by a cleaner next query %"),
+    ("trap_accuracy_pct", "trap accuracy % (attempts)"),
+    ("control_accuracy_pct", "control accuracy % (attempts)"),
+    ("guard_false_alarm_pct", "guard false-alarm % (correct attempts warned)"),
+    ("guard_flagged_wrong_pct", "guard flagged % of wrong attempts"),
+    ("guard_ms_median", "guard ms (median)"),
     ("wall_s", "wall time (s)"),
     ("est_error_median", "estimator error median"),
     ("est_error_p90", "estimator error p90"),
@@ -634,7 +859,8 @@ def format_report(report: dict[str, Any]) -> str:
     ]
     for key, label in _ROWS:
         none = not any(conds[c]["mean"].get(key) is not None for c in names)
-        if none and (key.startswith("llm") or key == "attempt_success_pct"):
+        optional = key.startswith(("llm", "guard", "trap", "control", "semantic"))
+        if none and (optional or key == "attempt_success_pct"):
             continue
         if report.get("attempts", 1) > 1 and key in _PER_ATTEMPT:
             label = label.replace("/ task", "/ attempt")
@@ -642,6 +868,15 @@ def format_report(report: dict[str, Any]) -> str:
             f"{_fmt(conds[c]['mean'].get(key))} ({_fmt(conds[c]['stdev'].get(key))})" for c in names
         ]
         out.append(f"| {label} | " + " | ".join(cells) + " |")
+    by_trap = {c: conds[c]["mean"].get("trap_accuracy_by_trap") or {} for c in names}
+    traps = sorted({t for d in by_trap.values() for t in d})
+    for t in traps:
+        cells = []
+        for c in names:
+            m = (conds[c]["mean"].get("trap_accuracy_by_trap") or {}).get(t)
+            v = (conds[c]["stdev"].get("trap_accuracy_by_trap") or {}).get(t)
+            cells.append(f"{_fmt(m)} ({_fmt(v)})")
+        out.append(f"| trap accuracy % {t} | " + " | ".join(cells) + " |")
     if report.get("spent_usd") is not None:
         out += ["", f"LLM spend: ${report['spent_usd']:.4f}"]
     return "\n".join(out)

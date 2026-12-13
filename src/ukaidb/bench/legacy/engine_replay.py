@@ -1,6 +1,6 @@
 """Engine replay: re-run a logged run's SQL stream through a fresh AgentEngine (offline, free).
 
-Unlike bench/replay.py (which studies logs without a database), this drives the real engine:
+Unlike bench/legacy/replay.py (which studies logs without a database), this drives the real engine:
 cache on, derivation on or off, one session per agent_id, successful rows in ts order. Every
 derived result is compared with a fresh execution of the same SQL on the same backend, so the
 numbers measure the shipped derivation path (including Q's column names from binding) end to
@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ukaidb.backend.duckdb import DuckDBBackend
-from ukaidb.bench import replay as R
+from ukaidb.bench.legacy import replay as R
 from ukaidb.engine.api import AgentEngine
 from ukaidb.engine.derive import analyze
 from ukaidb.engine.errors import UkaiError

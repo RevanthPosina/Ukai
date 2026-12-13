@@ -1,6 +1,6 @@
 """Phase 5 acceptance tests: pinned pools v2 on the DuckLake backend.
 
-Contract: docs/phase5_plan.md "Pools v2 contract" and docs/DECISIONS.md "Phase 5 contracts".
+Contract: docs/history/phase5_plan.md "Pools v2 contract" and docs/DECISIONS.md "Phase 5 contracts".
 Ground truth for pool reads = an independent copy of the table with the same ops applied.
 """
 

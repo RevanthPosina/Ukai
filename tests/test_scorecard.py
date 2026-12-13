@@ -1,6 +1,6 @@
 """Phase 3 acceptance tests: scorecard, lint warnings, LIMIT-aware estimate, tool envelope.
 
-Contract: docs/phase3_plan.md. Tables from conftest: trips (50k rows), big (1M rows).
+Contract: docs/history/phase3_plan.md. Tables from conftest: trips (50k rows), big (1M rows).
 """
 
 from __future__ import annotations

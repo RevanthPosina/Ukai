@@ -26,10 +26,10 @@ def test_dry_run_writes_commands_only(tmp_path):
         "Download the files",
         "ukaidb.bench.datasets",
         "engine-replay",
-        "ukaidb.bench.layout",
-        "ukaidb.bench.branchbench",
+        "ukaidb.bench.legacy.layout",
+        "ukaidb.bench.legacy.branchbench",
         "--quick",
-        "ukaidb.bench.overhead",
+        "ukaidb.bench.legacy.overhead",
         "--condition A,B,D",
         "Dry run: not executed",
     ):

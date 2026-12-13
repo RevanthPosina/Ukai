@@ -14,7 +14,7 @@ The database is copied to a temp dir (two copies, one per side) so the tool neve
 write lock on, or modifies, the original: DuckDBBackend writes a snapshot table on open and
 the original may be held by a running benchmark.
 
-    python -m ukaidb.bench.overhead --runs data/runs/X data/runs/Y --db data/real.duckdb
+    python -m ukaidb.bench.legacy.overhead --runs data/runs/X data/runs/Y --db data/real.duckdb
 """
 
 from __future__ import annotations
@@ -203,7 +203,7 @@ def format_table(rows: list[dict[str, Any]], skipped: int, repeats: int) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m ukaidb.bench.overhead")
+    ap = argparse.ArgumentParser(prog="python -m ukaidb.bench.legacy.overhead")
     ap.add_argument("--runs", nargs="+", required=True)
     ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--repeats", type=int, default=5)
@@ -232,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         print(format_table(rows, skipped, a.repeats))
-        cmd = "python -m ukaidb.bench.overhead " + " ".join(
+        cmd = "python -m ukaidb.bench.legacy.overhead " + " ".join(
             argv if argv is not None else sys.argv[1:]
         )
         print(f"\nCommand: `{cmd}`")

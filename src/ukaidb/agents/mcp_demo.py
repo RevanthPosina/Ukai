@@ -1,6 +1,6 @@
 """Live check of the MCP server with a real Claude model (REAL LLM calls, a few cents).
 
-    python -m ukaidb.agents.mcp_demo --lake data/lake [--out docs/mcp_session.md]
+    python -m ukaidb.agents.mcp_demo --lake data/lake [--out docs/history/mcp_session.md]
 
 Starts `ukai mcp --lake <lake>` as a stdio subprocess, connects the SDK client, hands the MCP
 tool list to Claude in a minimal tool loop (same SpendMeter and PRICES as ClaudeAgent) and
@@ -173,7 +173,7 @@ def render_markdown(rep: dict[str, Any], cmd: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog=f"python -m {_name.PACKAGE}.agents.mcp_demo")
     ap.add_argument("--lake", default="data/lake")
-    ap.add_argument("--out", default="docs/mcp_session.md")
+    ap.add_argument("--out", default="docs/history/mcp_session.md")
     ap.add_argument("--model", default=MODEL)
     ap.add_argument("--cap-usd", type=float, default=CAP_USD)
     a = ap.parse_args(argv)

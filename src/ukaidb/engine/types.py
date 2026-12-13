@@ -38,3 +38,4 @@ class QueryResult:
     scorecard: dict[str, Any] | None = None  # Phase 3
     replay_of: str | None = None  # query_id of the original when served by idempotency key
     extra: dict[str, Any] = field(default_factory=dict)
+    checks: list[dict[str, Any]] | None = None  # Phase 10: semantic guards; None = guards off

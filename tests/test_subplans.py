@@ -8,8 +8,8 @@ import json
 import duckdb
 import pytest
 
-from ukaidb.bench import subplans
 from ukaidb.bench.__main__ import main
+from ukaidb.bench.legacy import subplans
 
 
 def node(name, children=(), card="10", **info):

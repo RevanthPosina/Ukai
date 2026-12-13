@@ -1,7 +1,7 @@
 """Phase 8C acceptance tests: query_stats, a per-shape summary of the query log
 (adapted from PG19 pg_stat_statements).
 
-Contract: docs/phase8_plan.md "8C" and docs/DECISIONS.md "Phase 8 contracts".
+Contract: docs/history/phase8_plan.md "8C" and docs/DECISIONS.md "Phase 8 contracts".
 """
 
 from __future__ import annotations

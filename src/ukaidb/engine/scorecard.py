@@ -1,7 +1,7 @@
 """Per-query scorecard and lint warnings (Phase 3). Pure functions plus a row-count cache.
 
 The scorecard is a deterministic function of facts the engine already has. It never contains
-a correctness signal. Contract: docs/phase3_plan.md and the Phase 3 section of DECISIONS.md.
+a correctness signal. Contract: docs/history/phase3_plan.md and the Phase 3 section of DECISIONS.md.
 """
 
 from __future__ import annotations

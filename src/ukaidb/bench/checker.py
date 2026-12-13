@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 GROUND_TRUTH_PATH = Path(__file__).parent / "ground_truth.json"
+COMMERCE_TRUTH_PATH = Path(__file__).parent / "commerce_truth.json"
 _NUM_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 _ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}([T ].*)?$")
 
@@ -31,7 +32,10 @@ class CheckResult:
 
 @cache
 def _ground_truth() -> dict:
-    return json.loads(GROUND_TRUTH_PATH.read_text())["answers"]
+    answers = json.loads(GROUND_TRUTH_PATH.read_text())["answers"]
+    if COMMERCE_TRUTH_PATH.exists():  # Phase 10: commerce answers, written by bench.commerce
+        answers = {**answers, **json.loads(COMMERCE_TRUTH_PATH.read_text())["answers"]}
+    return answers
 
 
 def truth_for(task_id: str) -> Any:

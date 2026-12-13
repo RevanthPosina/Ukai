@@ -44,6 +44,7 @@ from ukaidb.backend.base import (
     Plan,
 )
 from ukaidb.engine import derive as dv
+from ukaidb.engine import guards as guards_mod
 from ukaidb.engine.budget import BudgetManager
 from ukaidb.engine.cache import CacheKey, ResultCache, SingleFlight, make_key
 from ukaidb.engine.errors import UkaiError
@@ -56,6 +57,7 @@ from ukaidb.engine.provenance import Provenance as ProvenanceGraph
 from ukaidb.engine.safety import check_safe
 from ukaidb.engine.scorecard import TableRowCounts, build_scorecard, lint
 from ukaidb.engine.session import AgentQuota, Budget, Role, Session
+from ukaidb.engine.sqlerrors import classify as classify_sql_error
 from ukaidb.engine.stats import query_stats as compute_query_stats
 from ukaidb.engine.types import Fingerprint, Provenance, QueryResult
 
@@ -127,6 +129,7 @@ class AgentEngine:
         default_quota: AgentQuota = AgentQuota(),  # noqa: B008 (frozen dataclass)
         clock=None,  # callable -> float seconds; default time.monotonic (tests inject)
         rebuild: bool = True,  # rebuild cache + idempotency map from the log at startup
+        guards: guards_mod.Catalog | None = None,  # semantic guards (Phase 10); advisory only
     ) -> None:
         if backend is None:
             from ukaidb.backend.duckdb import DuckDBBackend
@@ -137,6 +140,7 @@ class AgentEngine:
         self.clock = clock or time.monotonic
         self.cache_enabled = cache_enabled
         self.derive_enabled = derive_enabled
+        self.guards = guards  # settable, like derive_enabled
         self.cache_ttl_s = cache_ttl_s
         self.log = QueryLog(self.state_dir)
         self.events = EventLog(self.state_dir)
@@ -208,6 +212,7 @@ class AgentEngine:
         *,
         idempotency_key: str | None = None,
         task_id: str | None = None,
+        annotation: dict | None = None,
     ) -> QueryResult:
         qid = uuid.uuid4().hex
         c = _Call(
@@ -228,6 +233,9 @@ class AgentEngine:
                 "sql": sql,
                 "params": _params_json(params),
                 "cacheable": False,
+                "annotation": json.dumps(annotation, sort_keys=True)
+                if annotation is not None
+                else None,
             },
         )
         with self._mu:
@@ -236,6 +244,7 @@ class AgentEngine:
             res = self._pipeline(c)
         except UkaiError as e:
             e.query_id = qid
+            self._explain_sql_error(session, sql, e)
             self._log_error(c, e)
             raise
         except Exception as e:
@@ -250,8 +259,40 @@ class AgentEngine:
         c.row["duration_ms"] = res.duration_ms
         res.scorecard = self._scorecard(c, res)
         c.row["scorecard"] = json.dumps(res.scorecard) if res.scorecard is not None else None
+        self._guard(c, res)
         self.log.append(c.row)
         return res
+
+    def _explain_sql_error(self, session: Session, sql: str, e: UkaiError) -> None:
+        """Phase 12A: give a sql_error structured details and a specific hint (best effort)."""
+        if e.code != "sql_error" or e.details is not None:
+            return
+        try:
+            dep = self.guards.deprecated if self.guards is not None else None
+            msg, details, hint = classify_sql_error(
+                e.message, sql, self.backend, session.pool_id, deprecated=dep
+            )
+        except Exception:
+            return
+        e.message, e.details = msg, details
+        if hint:
+            e.hint = hint
+
+    def _guard(self, c: _Call, res: QueryResult) -> None:
+        """Advisory semantic checks (never change rows, outcome or cache keys; never fail)."""
+        catalog = self.guards
+        if catalog is None:
+            return
+        t0 = time.perf_counter()
+        try:
+            checks = [x.to_dict() for x in guards_mod.check_sql(c.sql, catalog)]
+        except Exception:  # noqa: BLE001 - a guard bug must not fail the query
+            checks = []
+        ms = (time.perf_counter() - t0) * 1000.0
+        res.checks = checks
+        res.extra["guard_ms"] = ms
+        c.row["checks"] = json.dumps(checks)
+        c.row["guard_ms"] = ms
 
     def estimate(self, session: Session, sql: str, params: list | None = None) -> dict:
         """Dry run: {fp_exact, fp_shape, est_scan_rows, scan_nodes, cached, would_admit}."""
