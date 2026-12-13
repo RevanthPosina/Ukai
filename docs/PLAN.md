@@ -60,6 +60,24 @@ Build a Python control layer over DuckDB first, prove each idea with numbers, th
 
 Phases 3 and 5-9 have their own plans in `docs/phaseN_plan.md`. Phase 10 ([phase10_plan.md](phase10_plan.md), proposed 2026-12-12) tests a repositioning as an *Agent Data Access Runtime*: semantic guards against a declared catalog, measured on a commerce warehouse with planted traps.
 
+**Phase 10: closed 2026-12-12.** The pre-registered decision rule was **not met**: held-out trap accuracy rose by +14.6 points against a +15 bar. Details and commands are in `docs/results.md`.
+- **Full catalog (with SQL-pitfall warnings):** D solved 50/50 dev attempts with every trap avoided, a ceiling. Documentation that warns against specific SQL mistakes is enough for 8 tables. G was not run.
+- **Lean catalog (business definitions only, added after the ceiling and declared as such):**
+  - dev D trap accuracy: 60% (go)
+  - held-out trap accuracy: D 77.1%, G 91.7%
+  - control accuracy: 100% in both
+  - guard median: 0.39 ms
+  - G used 12% fewer input tokens per solved task
+- **Biggest weakness:** false alarms. 64.5% of correct G attempts were warned at some point, mostly on exploratory queries, and 14.5% on their final query, mostly `fanout` on intentional line counts.
+- **Built and kept:**
+  - guards (`engine/guards.py`, advisory) and the governed catalog with full/lean docs modes
+  - the Contoso-based commerce warehouse with planted traps, its 32 tasks and the committed truth file
+  - condition G and the bench flags `--catalog` and `--save-transcripts`
+- **If reopened:**
+  - silence `fanout` on counts of the one side and on 0/1 indicator sums
+  - then a fresh dev and held-out cycle with ≥ 3 seeds and a new pre-registered rule. Don't add seeds to this run.
+  - Budget left: about $0.71 of the $5 cap.
+
 ### Start here
 
 - [ ] Create the repo and move the two POC files in
