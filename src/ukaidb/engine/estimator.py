@@ -15,4 +15,3 @@ def estimate(
         raise UkaiError(
             "sql_error", str(e), hint="Fix the SQL: check table and column names."
         ) from e
-
