@@ -46,3 +46,9 @@ The idea is borrowed from CI for SQL: a branch you can throw away, a check befor
 ## Parked: lineage-scoped invalidation
 
 Recomputing or invalidating only the downstream tables of a changed derived table pays off when agents write data. The product decision is that agents only answer questions (2026-12-12), and the engine already invalidates per table snapshot (`ukai impact`, `ukai why`). Revisit if agent-built tables come back into scope.
+
+## Design changes made at build time (2026-12-12, before any code)
+
+- **Fixtures are generated, not hand-written.** Five small synthetic commerce datasets (seeds 1-5, 2,000 orders each) built by the same generator that plants every trap. A probe showed every trap task's naive SQL disagrees with its reference on at least one of the five. At 400 orders C-T7-3 (a single day) was dead on all five, which is why the size is 2,000. A test keeps this guarantee.
+- **Replay runs in an isolated in-memory engine loaded with the fixture tables, instead of rewriting table references into CTEs.** It reaches the same goal (deterministic, free, never touches real data) without rewriting the agent's SQL. That keeps exact column types, and the agent's own CTEs, set operations and ORDER BY behave as they did originally.
+- **12A keeps the error code `sql_error`** (agents and tests already rely on it) and adds structure in `details` plus a specific `hint`.

@@ -360,3 +360,31 @@ Plan: `docs/phase11_plan.md`. Tests: `tests/test_semantic.py`.
   - Report rows: `semantic_adoption_pct` (attempts with at least one successful `query_metrics` call) and `semantic_only_pct` (attempts that used `query_metrics` and no `run_query`).
   - The bench CLI gets `--semantic PATH`.
 - **CLI:** `ukai explain-answer QUERY_ID --state DIR --model PATH` (the same `--state` convention as the other subcommands) prints `explain_answer` for that log row and exits with 1 on an unknown id or a non-semantic row.
+
+
+## Phase 12 contracts (2026-12-12)
+
+Plan: `docs/phase12_plan.md`. Tests: `tests/test_bind_errors.py`, `tests/test_fixture_replay.py`.
+
+- **12A: binding errors an agent can fix** (new module `engine/sqlerrors.py`, used by `engine/api.py`; no duckdb import, text and the Backend protocol only):
+  - Every `sql_error` raised by `run()` from the parse, EXPLAIN or execute stage gets `details = {"kind", "name", "suggestions", "columns"}`.
+    - `kind` is one of `unknown_column`, `unknown_table`, `ambiguous_column`, `type_error`, `syntax` or `other`.
+    - `name` is the offending identifier (null when there is none).
+    - `suggestions` is at most 5 existing names, closest first (difflib over every table name for `unknown_table`, and over every column of every table for `unknown_column`), each written as `table.column` for columns.
+    - `columns` maps each existing table named in the SQL (word match, case-insensitive) to its column list.
+  - The `hint` is specific: it names the closest suggestions. For `ambiguous_column` it names the qualified alternatives, and for `syntax` it gives the position text if the backend gave one.
+  - The `message` never contains the engine's internal `EXPLAIN (FORMAT JSON)` wrapper.
+  - The error code stays `sql_error` (retryable). There is still one log row, with `outcome` `error` and `error_code` `sql_error`.
+  - A failed bind debits neither the agent's quota nor the session budget.
+  - `ToolBox.run_query` returns the error with its `details` (via `UkaiError.to_dict()`).
+- **12B: fixture replay** (new module `bench/fixture_replay.py`; `bench/replay.py` is the earlier derivation study):
+  - `FIXTURE_SEEDS = (1, 2, 3, 4, 5)` and `FIXTURE_ORDERS = 2000`. `fixture_tables(seed)` returns `commerce.generate(seed=seed, n_orders=FIXTURE_ORDERS)`, and `fixture_engines()` returns one isolated in-memory `AgentEngine` per seed, loaded with `commerce.load` and cached per process.
+  - `replay(task, sql) -> list[CheckResult | None]`: for each fixture, the result of running `sql` is turned into an answer in the same shape the checker expects (the scalar for scalar tasks, otherwise rows). It is graded with `checker.check(task, answer, truth=<reference_sql answer on the same fixture>)`. `None` means the SQL failed on that fixture.
+  - `grade(task, sql, real_passed) -> str`:
+    - `wrong` if not `real_passed`
+    - otherwise `unreplayable` if `sql` is missing or failed on any fixture
+    - otherwise `lucky` if any fixture check failed
+    - otherwise `correct`
+  - `final_sql(transcript_row) -> str | None`: from an autopsy transcript row (as written by `harness.transcript_row`), the SQL behind the submitted answer. That is the SQL of the last successful data call before the last `submit_answer`: a `run_query` call's `sql` argument, or the `sql` field of a successful `query_metrics` result. A tool result is successful when its JSON body has `status` `ok`.
+  - `regrade_run(run_dir, tasks_path=commerce.TASKS_PATH) -> dict`: for every `<cond>/seed*/transcripts.jsonl` under the run dir, it grades each row whose `passed` is not None and returns `{cond: {"correct": n, "lucky": n, "wrong": n, "unreplayable": n}}` plus `"rows"` (one entry per attempt: `id`, `condition`, `task_id`, `grade`). It writes the same thing to `<run_dir>/regrade.json`.
+  - CLI: `python -m ukaidb.bench.fixture_replay RUN_DIR [--tasks PATH]` prints a per-condition table and writes `regrade.json`.
