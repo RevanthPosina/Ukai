@@ -1,7 +1,7 @@
 [project]
 name = "ukaidb"
 version = "0.1.0"
-description = "Agent-aware control layer over an embedded columnar engine"
+description = "Ukai: an analytics runtime for AI agents that answer questions (governed metrics, guards, auditable answers) over DuckDB"
 requires-python = ">=3.11"
 dependencies = [
     "anthropic>=2.10.0",

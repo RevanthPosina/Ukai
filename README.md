@@ -30,7 +30,7 @@ A human analyst writes a few careful queries and knows the business. An agent wr
 | **Bound cost** | An estimate before execution, per-session budgets and per-agent quotas, a wall-time kill that touches only the offending session, and structured errors with hints instead of tracebacks. |
 | **Stop paying for repeats** | An exact-result cache, single-flight dedup of identical in-flight queries, and *derivation*: answering a query from a cached broader result. |
 | **Isolation** | Private branches ("pools") pinned to a snapshot, with diff, merge, rebase and row-level conflict checks. Creating one writes no data. |
-| **A tool interface, not a SQL prompt** | A 12-tool MCP server, plus `ukai explain`, a dry run that shows what the engine would do with a query without running it. |
+| **A tool interface, not a SQL prompt** | An MCP server (12 tools, plus `query_metrics` and `explain_answer` with a semantic model), plus `ukai explain`, a dry run that shows what the engine would do with a query without running it. |
 
 This is a learning and portfolio project. It implements and measures ideas from published work rather than claiming new ones; see [docs/history/RESEARCH.md](docs/history/RESEARCH.md).
 
@@ -132,7 +132,7 @@ flowchart LR
     C1[Claude agent] --- C2[Claude agent] --- MCP[MCP client]
   end
   C1 & C2 --> TB[agents/tools.py<br/>untrusted-data envelope]
-  MCP --> SRV[server/mcp.py<br/>12 tools, per-agent pools]
+  MCP --> SRV[server/mcp.py<br/>12 tools + semantic tools,<br/>per-agent pools]
   CAT[(governed catalog<br/>definitions, keys, rules)] --> TB
   TB & SRV --> E[engine/api.py AgentEngine]
   subgraph Engine run pipeline
